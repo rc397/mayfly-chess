@@ -1,18 +1,3 @@
-"""MayFly Volunteer: lend your graphics card to train MayFly. Press Run and it plays practice games against itself
-(self-play) on the card; the games become MayFly's training data and count toward your place on the leaderboard.
-
-How it fits together
-  the window     ui/index.html, shown by pywebview (Edge WebView2, part of Windows 10 and 11) or, without it, in
-                 the default browser. It talks to this file over a small local server on 127.0.0.1.
-  the engine     this same program started again with --engine: selfplay_remote with the "onnx" server (the
-                 network in ONNX Runtime on DirectML, so any NVIDIA, AMD or Intel card) and its search workers
-                 on torch_stub (no PyTorch). Same sealed search, same settings as Kaggle's self-play.
-  your data      %LOCALAPPDATA%\\MayFly: settings.json (your name and a private key that proves uploads are yours),
-                 the network, and out\\ with the games until they are sent.
-
-  python chess/volunteer/app.py            the app
-  python chess/volunteer/app.py --engine   the engine alone (what Run starts)
-"""
 import collections
 import http.server
 import json
@@ -28,17 +13,16 @@ import time
 import webbrowser
 
 FROZEN = getattr(sys, "frozen", False)
-# A windowed build starts every process (the engine and its server and workers too) with no sys.stdout or
-# sys.stderr. The engine's processes are given the app's pipe, so they get it back here and their errors reach the
-# app; the app itself has no pipe and keeps None.
+# a windowed build starts every process with no sys.stdout or sys.stderr.
+# the engines processes are given the apps pipe, so they get it back here
 for _name, _fd in (("stdout", 1), ("stderr", 2)):
     if getattr(sys, _name) is None:
         try:
             setattr(sys, _name, open(_fd, "w", encoding="utf-8", buffering=1, closefd=False))
         except OSError:
             pass
-# The engine's server and workers (multiprocessing children) start with no output at all on Windows, so whatever
-# they print goes to a log file of their own. MAYFLY_DEBUG=N also dumps every thread's stack there after N seconds.
+# the engines server and workers start with no output at all on
+# windows, so what they print goes to a log file of their own
 if "--multiprocessing-fork" in sys.argv:
     try:
         _logs = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "MayFly", "logs")
@@ -51,33 +35,28 @@ if "--multiprocessing-fork" in sys.argv:
     except OSError:
         pass
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-CHESS = HERE if FROZEN else os.path.dirname(HERE)       # selfplay_remote and the search code
+CHESS = HERE if FROZEN else os.path.dirname(HERE)
 ASSETS = os.path.join(HERE, "ui")
-KIT = os.path.join(HERE, "kit")             # versions.json (the sealed searches), corpus_starts.txt
+KIT = os.path.join(HERE, "kit")
 DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "MayFly")
 VERSION = "mayfly_v6.1.pt"
 MODEL = os.path.join(DATA, "mayfly_v6.1.onnx")
-# the network, from the public repo's release; checked against its SHA-256 before it is used
+# checked against its SHA-256 before it is used
 MODEL_URL = "https://github.com/rc397/mayfly-chess/releases/download/v6.1/mayfly_v6.1.onnx"
 MODEL_SHA256 = "1e6972836c8657a26a0128790c83921974de264983946782dc9939360f0ecbc7"
 SITE = "https://rc397.github.io/mayfly-chess/"
 APP_VERSION = "0.2"
-# how much of the computer each level gives: the share of CPU cores running searches (the card follows them)
 LEVELS = {"light": 0.25, "half": 0.5, "full": 0.9}
 
 
 def games_at_once(level):
-    """One search process per game, on this share of the cores."""
     return max(1, int((os.cpu_count() or 4) * LEVELS.get(level, 0.5)))
 
 sys.path.insert(0, CHESS)
-# a source checkout can keep onnxruntime and pywebview in a folder of their own (MAYFLY_LIBS); appended, so they
-# never shadow the packages already installed
+# appended, so they never shadow the packages already installed
 for _p in filter(None, os.environ.get("MAYFLY_LIBS", "").split(os.pathsep)):
     sys.path.append(_p)
 
-
-# ---------------------------------------------------------------- settings
 
 def load_settings():
     os.makedirs(DATA, exist_ok=True)
@@ -102,15 +81,10 @@ def save_settings(s):
 
 
 def clean_name(name):
-    """Letters, digits, spaces, dots, dashes and underscores, at most 24: it is shown on a public page."""
     return re.sub(r"[^A-Za-z0-9 ._-]", "", name or "").strip()[:24]
 
 
-# ---------------------------------------------------------------- the network, the first time
-
 class Download:
-    """MODEL_URL into MODEL: resumes a part file, checks the SHA-256, and only then puts the file in place."""
-
     def __init__(self):
         self.done = os.path.exists(MODEL)
         self.active = False
@@ -133,7 +107,7 @@ class Download:
                                                              **({"Range": f"bytes={have}-"} if have else {})})
             with urllib.request.urlopen(req, timeout=60) as r:
                 if have and r.status != 206:
-                    have = 0                  # the server ignored the range: start again
+                    have = 0                  # the server ignored the range, start again
                 total = have + int(r.headers.get("Content-Length") or 0)
                 with open(part, "ab" if have else "wb") as fh:
                     while True:
@@ -160,11 +134,7 @@ class Download:
             self.active = False
 
 
-# ---------------------------------------------------------------- the engine, from the app's side
-
 class Engine:
-    """The --engine process: started by Run, stopped by Stop, its progress read from what it prints."""
-
     def __init__(self):
         self.proc = None
         self.started = None
@@ -201,8 +171,8 @@ class Engine:
             if m:
                 self.games, self.positions, self.rate = (int(x.replace(",", "")) for x in m.groups())
                 self.status = "playing"
-                # the search speed, so a slow card shows it's working long before its first game ends;
-                # averaged over a minute from the first nonzero report, since a slow card answers in bursts
+                # averaged over a minute from the first nonzero
+                # report, a slow card answers in bursts
                 e = re.search(r"([\d,]+) evals a second", line)
                 if e:
                     v = int(e.group(1).replace(",", ""))
@@ -214,7 +184,7 @@ class Engine:
             elif line.startswith("server onnx"):
                 self.status = "warming up"
         self.proc.wait()
-        if self.proc.returncode and not self.stopping:      # it ended by itself: say so, with its last words
+        if self.proc.returncode and not self.stopping:      # it ended by itself, say so with its last words
             last = next((l for l in reversed(self.lines) if l.strip()), "no message")
             self.error = f"MayFly stopped unexpectedly ({last[:160]}). Press Run to try again."
         self.status = "stopped"
@@ -228,22 +198,19 @@ class Engine:
         self.status = "idle"
 
 
-# ---------------------------------------------------------------- the engine itself
-
 def engine_main():
-    """selfplay_remote on this computer: the onnx server on the chosen card, searches on a share of the cores."""
     out = os.path.join(DATA, "out", time.strftime("%Y%m%d_%H%M%S"))
     os.environ.update({
         "SP_BACKEND": "onnx", "SP_ONNX": MODEL, "SP_DEVICE": os.environ.get("MAYFLY_GPU", "0"),
         "SP_WORKERS": str(games_at_once(os.environ.get("MAYFLY_LEVEL", "half"))), "SP_TORCH_STUB": "1", "SP_REPORT": "10",
         "SP_SECONDS": str(10 * 365 * 86400), "SP_OUT": out, "SP_STARTS": os.path.join(KIT, "corpus_starts.txt"),
         "VERSION": VERSION, "VERSION_DIR": KIT, "VISITS": "1600", "FULL_FRAC": "0.25", "FAST_VISITS": "200"})
-    if os.environ.get("MAYFLY_TEST_VISITS"):        # tests only: small searches, short games
+    if os.environ.get("MAYFLY_TEST_VISITS"):        # tests only, small searches and short games
         os.environ.update({"VISITS": os.environ["MAYFLY_TEST_VISITS"], "FAST_VISITS": "16", "MAX_PLIES": "30",
                            "SP_WORKERS": os.environ.get("MAYFLY_TEST_WORKERS", "2")})
     import glob
     logs = os.path.join(DATA, "logs")
-    for f in glob.glob(os.path.join(logs, "child_*.log")):      # the last run's
+    for f in glob.glob(os.path.join(logs, "child_*.log")):
         try:
             os.remove(f)
         except OSError:
@@ -260,8 +227,6 @@ def engine_main():
     print(f"the search workers stopped: {why}", flush=True)
     sys.exit(1)
 
-
-# ---------------------------------------------------------------- the local server the window talks to
 
 class App:
     def __init__(self):
@@ -288,7 +253,6 @@ class App:
         return dict(self.state(), error=err) if err else self.state()
 
     def _handle(self, path, body):
-        """None, or what to tell the volunteer."""
         if path == "/api/settings":
             if "name" in body:
                 self.settings["name"] = clean_name(body["name"])
@@ -335,7 +299,8 @@ def serve(app):
             self._send(200, open(p, "rb").read(), kind)
 
         def do_POST(self):
-            # only the app's own page may drive it: a page elsewhere can't set this header without a CORS check
+            # only the apps own page may drive it. a page elsewhere
+            # cant set this header without a CORS check
             if self.headers.get("X-MayFly") != "1":
                 return self._send(403, b"forbidden", "text/plain")
             n = int(self.headers.get("Content-Length") or 0)
@@ -352,7 +317,6 @@ def serve(app):
 
 
 def dark_mode():
-    """Windows' app colour setting, so the window opens in the page's colours instead of flashing white."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -370,7 +334,7 @@ def main():
         app.settings["gpu"] = app.gpus[0]["index"]
     url = f"http://127.0.0.1:{serve(app)}/"
     try:
-        if os.environ.get("MAYFLY_NO_BROWSER"):   # tests: the local server alone, no window
+        if os.environ.get("MAYFLY_NO_BROWSER"):   # tests, the local server alone, no window
             raise ImportError
         import webview
         webview.create_window("MayFly Volunteer", url, width=480, height=760, min_size=(400, 620),

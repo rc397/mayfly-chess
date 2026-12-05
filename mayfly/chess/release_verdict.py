@@ -1,24 +1,3 @@
-r"""Turn a candidate that passed the release gate into the next official version.
-
-The gate is more than half the points against Stockfish Skill BAR at 6,400 visits, with BAR from
-release_plan.json (Skill 15 for v5, then 3 above the first rung the previous released candidate failed,
-which this verdict records and hands to the plan). A clock climb's score is recorded beside the verdict but
-does not decide.
-
-24 games give a 50 percent score an interval of about plus or minus 20 points, so a bar rung between 40 and
-50 percent is played again with 24 more games on elo_vs_sf's second book (BOOK=b, twelve other openings under
-its own protocol tag), and the verdict is on all 48.
-
-Run after a candidate's climbs. A candidate that passed is copied to the versions folder as mayfly_v<N>.pt and
-given v<N>'s row in versions.json, sealed with the search it was cut and measured with, and its ladder and
-clock files are copied to v<N>'s names. One that did not pass stays a candidate, and the reason goes to
-candidates.log. Either way release_plan.json moves on (release_plan.on_verdict). Once a v<N> exists nothing
-here touches it again.
-
-  python chess/release_verdict.py
-  env: CANDIDATE=v5c_YYYYMMDD.pt  CAND_DIR=<data>/candidates  OUT=<data>/abq
-       VERSION_DIR=<data>/versions  DRY=1 (say what it would do, no games, nothing written)
-"""
 import json
 import os
 import shutil
@@ -62,13 +41,11 @@ def rows(path):
 
 
 def top(rs):
-    """The highest level held at half the points, or None."""
     held = [int(r["level"]) for r in rs if float(r.get("score", 0)) >= 0.5]
     return max(held) if held else None
 
 
 def write_manifest(path, rows_, n):
-    """versions.json as the trainer writes it (indent 1, its own newline, BOM and line ends), whole or not at all."""
     raw = open(path, "rb").read()
     bom = raw.startswith(b"\xef\xbb\xbf")
     text = raw.decode("utf-8-sig")
@@ -84,7 +61,6 @@ def write_manifest(path, rows_, n):
 
 
 def bar_scores(stem, bar):
-    """(the ladder's own score at the bar, the second book's there or None), both at the gate's protocol."""
     a = b = None
     for r in rows(os.path.join(OUT, f"elo_ladder_{stem}.jsonl")):
         if (int(r.get("visits", -1)) == GATE_VISITS and int(r.get("level", -1)) == bar
@@ -97,9 +73,6 @@ def bar_scores(stem, bar):
 
 
 def play_book_b(name, bar):
-    """The near miss's 24 games at the bar on the second book, through elo_ladder.py like any cell.
-
-    A crash resumes game by game. True when it exited cleanly."""
     env = dict(os.environ, BOOK="b", VERSIONS=name, VERSION_DIR=CAND, VISITS=str(GATE_VISITS),
                GAMES=str(GATE_GAMES), LEVEL=str(bar), SF_MS=str(GATE_SF_MS), OUT=OUT, PONDER="0",
                AUTOCAST_GRAPH=E("AUTOCAST_GRAPH", "1"))          # as the climb was played
@@ -107,9 +80,6 @@ def play_book_b(name, bar):
 
 
 def advance(plan, passed, cut, summary, failed=None):
-    """Move release_plan.json on by this verdict, if this candidate is the attempt it is waiting on.
-
-    On a pass the next bar is 3 above failed, the first rung this candidate's climb failed."""
     if plan is None:
         say("verdict: no release_plan.json, so no next cut was scheduled")
         return
@@ -168,9 +138,8 @@ def main():
     at_bar = lambda rs: next((float(r["score"]) for r in reversed(rs) if int(r.get("level", -1)) == bar), None)
     s1 = at_bar(clock)
     passed = s6 is not None and s6 > 0.5          # the clock climb's s1 is recorded, not required
-    # Where the climb failed, the first rung under half on the ladder's own book, or None if it failed none.
-    # A bar passed only on the near miss's 48 games is not a fail, and the rungs above it were never played,
-    # so that also leaves it None and the next bar unset.
+    # a bar passed only on the 48 near miss games is not
+    # a fail, and the rungs above it were never played
     failed = min((int(r["level"]) for r in ladder if float(r.get("score", 0)) < 0.5
                   and not (passed and int(r["level"]) == bar)), default=None)
     summary = (f"{NAME}: Skill {bar} at {GATE_VISITS} visits {fmt(s6)}"
@@ -204,7 +173,6 @@ def main():
     dst = os.path.join(VDIR, f"mayfly_v{n}.pt")
     shutil.copy2(os.path.join(CAND, NAME), dst + ".part")
     os.replace(dst + ".part", dst)
-    # Keep the candidate's C++ network trace with the release (mcts_cpp finds it via VERSION).
     for ext in (".cuda.ts", ".cuda.ts.json"):
         if os.path.exists(os.path.join(CAND, stem + ext)):
             shutil.copy2(os.path.join(CAND, stem + ext), os.path.join(VDIR, f"mayfly_v{n}{ext}"))

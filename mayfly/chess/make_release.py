@@ -28,7 +28,6 @@ SKIP_EXT = {".o", ".obj", ".so", ".pyd", ".dll", ".lib", ".exp", ".pdb", ".bat",
 
 
 def imports_of(start):
-    """Every module in chess/ that `start` imports, at any depth, by reading the source."""
     local = {f[:-3] for f in os.listdir(HERE) if f.endswith(".py")}
     seen, todo = set(), [start]
     while todo:
@@ -61,8 +60,6 @@ def default_versions_dir():
 
 
 class Bundle:
-    """A tar.gz written as it is filled: files from disk, text from memory, folders and one link."""
-
     def __init__(self, path, top):
         self.tar = tarfile.open(path, "w:gz", compresslevel=6)
         self.top, self.dirs, self.listing, self.now = top, set(), [], time.time()
@@ -75,7 +72,6 @@ class Bundle:
         return ti
 
     def _dirs(self, arc):
-        """The folders above arc, each written once, before anything in them."""
         parts = arc.split("/")[:-1]
         for i in range(len(parts) + 1):
             d = "/".join(parts[:i])
@@ -118,7 +114,6 @@ class Bundle:
 
 
 def source_folder(b, name):
-    """chess/<name>/ for the compiled modules, only when its Linux build script is there."""
     root = os.path.join(HERE, name)
     if not os.path.exists(os.path.join(root, "build_linux.sh")):
         return False
@@ -171,7 +166,6 @@ def main():
     path = os.path.join(a.out, name + ".tar.gz")
     b = Bundle(path + ".part", name)
 
-    # the engine: what uci.py imports, the launcher and the compliance test
     mods = imports_of("uci")
     for m in mods + ["test_uci_compliance"]:
         b.file(f"chess/{m}.py", os.path.join(HERE, m + ".py"))
@@ -184,7 +178,6 @@ def main():
             b.file(f"chess/{f}", os.path.join(HERE, f), 0o755)
     built = {n: source_folder(b, n) for n in ("native", "cpp")}
 
-    # the network, its sealed search, and the C++ network's trace
     b.text("versions/versions.json", json.dumps([row], indent=1) + "\n")
     b.file(f"versions/{ver}", pt)
     if ship_trace:

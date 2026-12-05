@@ -1,15 +1,3 @@
-"""Probe whether the side to move can be recovered from the canonical, mirrored board.
-
-The board is mirrored into the side to move's frame, so a White-to-move position and the mirror of a
-Black-to-move position are identical. Chess is symmetric in its rules but not in which positions
-occur, so colour may still be inferable. This uses real master games from TWIC, where colour is known.
-A probe near 50% means colour is lost. Well above means the network can condition on it implicitly.
-The split is by game, since positions in one game are not independent, and a shuffled-label control
-must fall to chance or the probe is broken.
-
-    python chess/colour_probe.py [N_POSITIONS]
-    env PGN (folder of PGN files, default chess/twic), STRIDE=3
-"""
 import os, sys, glob, random
 import numpy as np
 import chess, chess.pgn
@@ -24,7 +12,6 @@ STRIDE = int(E("STRIDE", 3))          # odd, so it lands on both colours
 
 
 def harvest(n, seed=0):
-    """Positions from real games, tagged with the colour to move and which game they came from."""
     rng = random.Random(seed)
     files = sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn")))
     rng.shuffle(files)
@@ -44,7 +31,6 @@ def harvest(n, seed=0):
                     continue
                 b = g.board()
                 for ply, m in enumerate(moves):
-                    # past the book, and an odd stride so both colours are sampled
                     if ply >= 8 and ply % STRIDE == 0 and not b.is_game_over():
                         ids, cast, _ = board_to_ids(b)
                         ids_all.append(ids)
@@ -68,7 +54,7 @@ if __name__ == "__main__":
     print(f"  {len(y):,} positions from {len(set(game.tolist())):,} games, "
           f"{100*y.mean():.1f}% black to move", flush=True)
 
-    # split BY GAME so no game has positions on both sides of the line
+    # split by game so no game has positions on both sides of the line
     games = sorted(set(game.tolist()))
     cut_game = games[int(len(games) * 0.8)]
     tr, te = game < cut_game, game >= cut_game

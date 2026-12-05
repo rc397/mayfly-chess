@@ -1,12 +1,3 @@
-r"""test_uci_ponder drives uci.py through python-chess the way lichess-bot does, with pondering on.
-
-It checks a hit (`ponderhit`, and the search starts with the visits it already has), a miss (`stop`, a
-throwaway bestmove, then a normal search), a premove (the predicted reply arrives the moment pondering
-starts, where the stopping thread could undo the ponderhit) and a ponder that fills a tiny memory ceiling
-and stops by itself. It loads a real network, so it is a script and not a selftest unit.
-
-  python chess/test_uci_ponder.py            env: VERSION=mayfly_v3.pt
-"""
 import os, sys, time, tempfile, chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIDDLEGAME = "r1bq1rk1/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N1P/PP1P1PP1/RNBQR1K1 b - - 0 9"
@@ -24,7 +15,7 @@ def engine(name, **extra):
 
 lim = lambda: chess.engine.Limit(white_clock=40, black_clock=40, white_inc=1, black_inc=1)
 
-# ---- a hit, a miss and a premove
+# a hit, a miss and a premove
 eng, log = engine("main")
 board = chess.Board()
 r = eng.play(board, lim(), ponder=True)
@@ -46,7 +37,7 @@ assert took < 8, f"a ponderhit that arrived with the ponder took {took:.1f}s to 
 print("\n".join(l for l in text.splitlines() if "carried" in l))
 print(f"premove answered in {took:.1f}s")
 
-# ---- a 5 MB ceiling is about 590 nodes, so the ponder has to stop by itself and the game go on
+# a 5 MB ceiling is about 590 nodes, so the ponder has to stop by itself and the game go on
 eng, log = engine("ceiling", PONDER_MEM_GB="0.005")
 board = chess.Board(MIDDLEGAME)
 r = eng.play(board, lim(), ponder=True)

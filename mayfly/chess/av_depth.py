@@ -1,13 +1,3 @@
-"""Measure whether deeper Stockfish gives different action values, or just slower ones.
-
-ref_depth.py found that position evaluations barely change between 80 ms and 1500 ms. A shallow search
-can still get the top move right while mis-ranking the moves below it, and the tree reads all of them
-(v_pw is a policy-weighted mean over every legal move). So this compares the full action-value vector,
-the inferior moves alone, and best-move agreement between a shallow and a deep MultiPV search over every
-legal move. The defaults, 50 ms against 500 ms a move, match the ChessBench teacher against deep_label.
-
-    python chess/av_depth.py [POSITIONS] [SHALLOW_MS_PER_MOVE] [DEEP_MS_PER_MOVE]
-"""
 import os, sys, math
 import chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,7 +10,6 @@ DEEP = float(sys.argv[3]) if len(sys.argv) > 3 else 500.0
 
 
 def action_values(eng, board, ms_per_move):
-    """Win probability for every legal move, from the side to move's point of view."""
     n = board.legal_moves.count()
     infos = eng.analyse(board, chess.engine.Limit(time=ms_per_move * n / 1000.0), multipv=n)
     out = {}
@@ -89,8 +78,8 @@ if __name__ == "__main__":
     mad = sum(abs(a - b) for a, b in zip(all_s, all_d)) / max(len(all_s), 1)
     print(f"  mean absolute difference in win probability: {mad:.4f}")
 
-    # The mean hides the tail. A small mean could be every label slightly off, or most exact and a few
-    # far off, and the few are the tactical positions worth getting right. The pairs are saved to disk.
+    # the mean hides the tail. most exact and a few far off looks the
+    # same, and the few are the tactical positions worth getting right
     import json as _json
     dif = sorted(abs(a - b) for a, b in zip(all_s, all_d))
     q = lambda f: dif[min(len(dif) - 1, int(f * len(dif)))]

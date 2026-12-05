@@ -1,20 +1,3 @@
-r"""value_calib compares the network's leaf values with Stockfish and writes a calibration map.
-
-The search does not read the value head. With `value_from_q=True` (the MCTS default) `_evaluate` scores a
-leaf as the policy-weighted mean of the action-value head over the legal moves, because that head is
-trained on every ChessBench record while the value head sees only the lz and lc slice. Three candidates
-are measured against the same Stockfish reference.
-
-  v_head    sigmoid(out["value"])                    not used by the search
-  v_pw      policy-weighted mean action value        what the search uses
-  v_max     max action value over legal moves        the minimax identity, for comparison
-
-A flat line means no signal. A sloped but narrow cloud is a scale problem, fixable without retraining
-because PUCT only cares about the ratio of Q to U. A wide unordered cloud means the head is confidently
-wrong. The binned table separates these, which a correlation alone cannot.
-
-  python chess/value_calib.py [POSITIONS] [SF_MS]
-"""
 import os, sys, glob, random, math
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -28,7 +11,6 @@ BATCH = int(E("BATCH", 64))
 
 
 def sample(n, seed=11):
-    """Positions from real games, spread across the whole game rather than the opening."""
     rng = random.Random(seed)
     files = sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn")))
     rng.shuffle(files)
@@ -54,7 +36,6 @@ def sample(n, seed=11):
 
 
 def win_prob(cp):
-    """Centipawns to win probability, the usual logistic. Side-to-move point of view."""
     return 1.0 / (1.0 + 10.0 ** (-cp / 400.0))
 
 
@@ -181,11 +162,8 @@ if __name__ == "__main__":
         print(f"    {lo:>6.3f}-{hi:<7.3f} {len(sl):>5} {m(ref):>8.3f} {m(vh):>8.3f} "
               f"{m(vpw):>8.3f} {m(vmax):>8.3f}")
 
-    # ---- the calibration map, written out for the search to use
-    # Quantile matching, not a regression. A regression would shrink the spread further where the
-    # correlation is weak, and the problem is a band that is too narrow, not a bias. Matching
-    # quantiles restores the spread and is monotone, so it never reorders siblings. It only changes
-    # how much Q counts against U.
+    # quantile matching, not a regression. a regression would shrink the spread further
+    # where the correlation is weak, and the problem is a band thats too narrow, not a bias
     import json as _json
     K = 33
     sv = sorted(vpw)

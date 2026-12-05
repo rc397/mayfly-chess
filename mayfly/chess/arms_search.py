@@ -1,20 +1,3 @@
-"""Test whether training on MayFly's own search targets helps, with short runs as in arms_beta2.py.
-
-Each arm starts from the same checkpoint on the same data stream (fixed DATA_SEED, corpus frozen by SHARD_CAP),
-and every final checkpoint is scored on the same frozen validation batches.
-    a_ctrl   the main recipe, the control
-    b_st15   15% of the action-value rows from search targets (ST_SHARE, st_* shards from pack_search.py)
-    c_st30   30%, to see the direction and size of the effect
-The deciding score is dp_q, the action-value loss on held-out Stockfish labels of MayFly's self-play positions.
-st_q is reported too, but the search arms win it by construction.
-
-The main run is paused at its next save, as cooldown.py does, and resumed at the end. Each arm runs train_av.py
-copied to _arm_trainer.py, so supervise.py and kaggle_train_ctl.py do not take it for the main trainer, in its
-own folder with its own copy of versions.json.
-
-A finished arm is skipped and one that died resumes from its last save.
-    python chess/arms_search.py          env ARM_STEPS=20000, ARM_EVAL_BATCHES=120
-"""
 import glob
 import json
 import os
@@ -70,7 +53,6 @@ def save_status(st):
 
 
 def pause_main():
-    """Pause the main run at its next save, as cooldown.py does. Does nothing if it is already paused."""
     if os.path.exists(PAUSED):
         if not os.path.exists(MARK):
             say("the main run is already paused by someone else; the arms run in that pause and leave it alone")
@@ -141,7 +123,6 @@ def run_arm(name, extra, st):
 
 
 def common_eval(st):
-    """Every final checkpoint on the same frozen batches of every held-out set."""
     os.environ.update(main_env())
     ev = os.path.join(ROOT, "_eval")
     os.makedirs(ev, exist_ok=True)

@@ -1,11 +1,3 @@
-r"""top3_versions scores top-1 and top-3 move agreement for every frozen version and the live checkpoint.
-
-Top-1 shows peak strength and top-3 shows general play. Every model is scored on the validation positions
-the trainer uses (the cached val_policy_<TAG>.npy, legal moves only, same loader and seed), so versions
-trained before the trainer logged top-3 still get a point on the chart.
-
-  python top3_versions.py              # writes top3_versions.json in CKPT_DIR
-"""
 import glob
 import json
 import os

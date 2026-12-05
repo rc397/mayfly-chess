@@ -1,18 +1,3 @@
-"""
-Combine a strength net (ckpt_chess_net.pt, Stockfish-distilled) and a style net (ckpt_human_net.pt,
-a behavioural clone of defensive masters) at play time.
-
-The engine proposes its strongest candidate moves and the style net picks among them, so the move
-stays near-best while following the style.
-
-  score(m) = engine_logp[m] + ALPHA * human_logp[m], argmax over the engine's TOPK legal moves
-  ALPHA 0 is pure engine strength, a larger ALPHA gives more style.
-  TOPK limits the choice to the engine's K strongest legal moves, the guard against blunders.
-
-Falls back to the pure engine if the style checkpoint is missing.
-
-  python chess/play_blend.py [ALPHA=1.0]      # prints a sample opening from the blend
-"""
 import os, sys, torch, torch.nn.functional as F, chess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from chess_net import ChessNet, board_to_ids, move_to_idx
@@ -50,9 +35,9 @@ class BlendPlayer:
         if self.human is None or alpha == 0:
             return legal[int(max(range(len(legal)), key=lambda j: e_scores[j]))]
         k = min(topk, len(legal))
-        top = sorted(range(len(legal)), key=lambda j: e_scores[j], reverse=True)[:k]   # the engine's strongest
+        top = sorted(range(len(legal)), key=lambda j: e_scores[j], reverse=True)[:k]
         hlp = self._logp(self.human, ids, cast)
-        return legal[max(top, key=lambda j: e_scores[j] + alpha * float(hlp[idxs[j]]))]  # best blended score
+        return legal[max(top, key=lambda j: e_scores[j] + alpha * float(hlp[idxs[j]]))]
 
 if __name__ == "__main__":
     dev = "cuda" if torch.cuda.is_available() else "cpu"

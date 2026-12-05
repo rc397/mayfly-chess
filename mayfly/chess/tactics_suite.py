@@ -1,19 +1,3 @@
-r"""tactics_suite builds only-move positions from master games and scores how often a search finds the move.
-
-The suite is built the way Lichess puzzles are, from real game positions where exactly one move wins.
-Stockfish at a fixed depth with two lines scores each candidate, and a position is kept when the best
-move is worth at least WIN centipawns (or mates) and the second best is at least GAP worse. The answer is
-then unique, so each position is a clean yes or no.
-
-  python chess/tactics_suite.py build [N]                   writes tactics_suite.json
-  python chess/tactics_suite.py score [VISITS] [opts]       env VERSION=mayfly_v3.pt BASE=...
-  python chess/tactics_suite.py score 400 "proofs=1"        against the same baseline
-  python chess/tactics_suite.py score 0                     the bare network, as the ladder plays it
-
-A score run prints the solve rate with its interval and appends one row to tactics_results.jsonl.
-The version cards read the rows with BASE set to the version itself and no opts. Seeds and the file are
-fixed, so two runs of one configuration see the same positions.
-"""
 import os, sys, json, glob, random, math, time
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -33,7 +17,6 @@ def _cp(score):
 
 
 def candidates(n, seed=11):
-    """Positions from real games, a few from each, spread over the middlegame and endgame."""
     rng = random.Random(seed)
     files = sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn")))
     rng.shuffle(files)
@@ -61,8 +44,6 @@ def candidates(n, seed=11):
 
 
 def _save(keep, scanned):
-    """Written as it goes, and atomically. About one position in twenty is kept at depth 18, so a
-    full build is hours of Stockfish and should survive an interruption."""
     tmp = SUITE + ".part"
     json.dump({"depth": DEPTH, "win_cp": WIN, "gap_cp": GAP, "scanned": scanned,
                "positions": keep}, open(tmp, "w", encoding="utf-8"), indent=1)
@@ -86,8 +67,8 @@ def build(want):
     sf = chess.engine.SimpleEngine.popen_uci(open(os.path.join(HERE, "stockfish_path.txt")).read().strip())
     sf.configure({"Threads": int(E("SF_THREADS", 8)), "Hash": 1024})
     t0, looked = time.time(), 0
-    # the candidate list is seeded and built in order, so a longer one starts with the same positions
-    # a shorter one had and `scanned` resumes into it
+    # the candidate list is seeded and built in order, so a longer
+    # one starts with the same positions a shorter one had
     for fen in candidates(want * 20)[scanned:]:
         scanned += 1
         b = chess.Board(fen)
@@ -127,8 +108,7 @@ def score(visits, spec):
     hit, t0 = 0, time.time()
     for i, p in enumerate(suite):
         if visits <= 0:
-            # No search. The bare network's top legal move, from the head and castling the seal names,
-            # as the ladder's 0-visit cells play it.
+            # no search, the bare nets top legal move, like the ladders 0 visit cells
             mv = policy_move(model, chess.Board(p["fen"]), dev, base.get("policy_head", "cls"),
                              castle=base.get("castle_prior", "king"))
             hit += mv is not None and mv.uci() == p["best"]

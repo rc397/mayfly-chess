@@ -1,15 +1,3 @@
-"""Grade a game with the network and explain its evaluations.
-
-The action-value head scores every legal move in one forward pass, so grading a game costs one pass
-a position. For each move it reports the cost in win probability against the best move the model saw,
-and the auxiliary heads (material, king pressure, pawns, mobility, bishop pair) explain the evaluation.
-Mistakes are grouped by the kind of position they happen in. With VISITS set, the search runs too, and
-positions where it overrules the bare network are reported as blind spots.
-
-    python chess/analyse.py game.pgn            grade a game
-    python chess/analyse.py fen "<FEN>"         one position in full
-    env TAG=engine, VISITS=0, OUT=analysis.json
-"""
 import os, sys, json, math
 import numpy as np
 import chess, chess.pgn
@@ -24,7 +12,6 @@ PIECE_VALUE = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, c
 
 @torch.inference_mode()
 def read(model, board, device):
-    """One forward pass gives every legal move's value, the position's value, and the reasons."""
     ids, cast, flip = board_to_ids(board)
     hm, ep = clock_and_ep(board, flip)
     t = lambda a, d=torch.long: torch.tensor([a], dtype=d, device=device)
@@ -52,7 +39,6 @@ def read(model, board, device):
 
 
 def why(r):
-    """The evaluation taken apart. Everything is from the side to move's point of view."""
     mat = r["material"]
     pw = r["pawns"]
     return {
@@ -72,12 +58,10 @@ def why(r):
 
 
 def bucket(r, board):
-    """The kind of position this is, so mistakes can be grouped by it."""
     mat = float(r["material"][0] - r["material"][1])
     npieces = sum(1 for _ in board.piece_map())
     ks = float(r["king"][0])
-    # Thresholds measured over 480,000 Lichess positions. King pressure is 0 at the 33rd percentile,
-    # 1 at the median and 4 at the 95th. Mobility is 28 at the 33rd and 37 at the 67th.
+    # thresholds measured over 480,000 lichess positions
     return {
         "material": "level" if abs(mat) < 1 else ("ahead" if mat > 0 else "behind"),
         "phase": "opening" if npieces >= 26 else ("middlegame" if npieces >= 14 else "endgame"),
@@ -87,7 +71,6 @@ def bucket(r, board):
 
 
 def analyse_game(model, game, device, visits=0, searcher=None):
-    """Grade every move of a game and record why each position looked the way it did."""
     board = game.board() if hasattr(game, "board") else chess.Board()
     plies = []
     node = game
@@ -126,7 +109,6 @@ def analyse_game(model, game, device, visits=0, searcher=None):
 
 
 def leaks(plies, side):
-    """Where this side loses the most, grouped by the kind of position rather than by move number."""
     mine = [p for p in plies if p["side"] == side and p["cost"] is not None]
     if not mine:
         return {}
@@ -145,7 +127,6 @@ def leaks(plies, side):
 
 
 def blind_spots(plies):
-    """Positions where the network alone picked one move and its own search picked another."""
     got = [p for p in plies if p.get("needed_search")]
     if not got:
         return {}

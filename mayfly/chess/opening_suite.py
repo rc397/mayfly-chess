@@ -1,19 +1,3 @@
-r"""Opening positions from master games, and how often a version's move keeps the balance.
-
-The positions come from real games between a side's 4th and 12th moves, kept when Stockfish calls them within
-LOPSIDED centipawns of level. A version's move keeps the balance when it gives away no more than HOLD centipawns
-against Stockfish's best. Both moves are priced the same way, Stockfish at NODES nodes, one thread, a fresh hash,
-with the search held to that one move at the root.
-
-  python chess/opening_suite.py build [N]       writes opening_suite.json (N positions, default 300, WORKERS=6)
-  python chess/opening_suite.py score [VISITS]  env VERSION=mayfly_v5.pt [BASE=mayfly_v5.pt]
-                                                VISITS 0 is the bare network
-  env: SF=<stockfish binary>  PGN=<folder of .pgn files, default chess/twic or <data>/twic>
-
-A score run appends one row to opening_results.jsonl with the share of moves that kept the balance, its
-interval and the mean loss in centipawns. Every judged move is kept in opening_evals.json beside the suite, so a
-move two versions or budgets share is judged once. BASE defaults to VERSION, a version's own sealed search.
-"""
 import glob
 import json
 import math
@@ -41,7 +25,7 @@ NODES = int(E("SF_NODES", 1_000_000))
 HOLD = int(E("HOLD_CP", 30))
 LOPSIDED = int(E("LOPSIDED_CP", 150))
 PER_FILE = int(E("PER_FILE", 12))
-SF_PATHS = (E("SF", ""),)          # the Stockfish binary, set SF
+SF_PATHS = (E("SF", ""),)
 
 
 def sf_path():
@@ -51,20 +35,18 @@ def sf_path():
 def stockfish():
     path = sf_path()
     sf = chess.engine.SimpleEngine.popen_uci(path)
-    # One thread and a hash cleared before every search (each analyse below is its own game), so at a fixed
-    # node count every price repeats exactly on any machine.
+    # one thread and a hash cleared before every search, so at a
+    # fixed node count every price repeats exactly on any machine
     sf.configure({"Threads": 1, "Hash": 64})
     return sf, path
 
 
 def price(sf, board, move):
-    """Centipawns for the side to move after `move`, searched alone at the root at NODES."""
     info = sf.analyse(board, chess.engine.Limit(nodes=NODES), root_moves=[move], game=object())
     return info["score"].relative.score(mate_score=100000)
 
 
 def candidates(n, seed=12):
-    """Up to n positions from real games, PER_FILE from each file, a side's 4th to 12th move."""
     rng = random.Random(seed)
     files = sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn")))
     rng.shuffle(files)

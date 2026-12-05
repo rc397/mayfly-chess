@@ -1,19 +1,3 @@
-r"""time_mcts times the parts of an MCTS search and reports how deep the batched leaves are.
-
-cProfile misleads here. Its per-call overhead inflates cheap frequent functions, and it hides the CUDA
-sync inside later calls such as .cpu(). So this uses manual timers on a subclass and leaves the search
-code untouched.
-
-  t_select          the PUCT argmax
-  t_backup          pushing the value up and undoing virtual loss
-  t_descend_other   the rest of a descent, leaf creation, board copy and terminal checks
-  t_evaluate        the forward pass including the sync, since _evaluate ends on .cpu()
-
-The leaf depth histogram shows whether collisions are structural. If nearly every leaf is a child of the
-root, virtual loss cannot help. If leaves are spread deep, virtual loss is the right knob.
-
-  python chess/time_mcts.py [POSITIONS] [VISITS] [BATCH]
-"""
 import os, sys, glob, random, time, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -58,8 +42,6 @@ if __name__ == "__main__":
     clock = time.perf_counter
 
     class Timed(MCTS):
-        """A subclass rather than a patch, so the search code itself is unchanged."""
-
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             self.t = collections.Counter()

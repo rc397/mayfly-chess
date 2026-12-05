@@ -1,12 +1,3 @@
-"""One engine move for a game played one call at a time, using search.SearchPlayer.
-
-SearchPlayer is policy-filtered negamax alpha-beta with the engine's value head, plus an optional
-style net. This replays the move history (UCI or SAN tokens), makes the engine's move, and prints
-machine-parseable lines (MOVE, FEN, STATUS, RESULT) for a wrapper to read. A GPU makes it take about
-two seconds a move, a CPU minutes.
-
-  python chess/play_step.py "<space-separated moves so far>" [DEPTH=3] [TOPK=5]
-"""
 import sys, os, torch, chess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from search import SearchPlayer

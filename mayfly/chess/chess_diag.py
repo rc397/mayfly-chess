@@ -1,13 +1,3 @@
-"""Probe where counting information is lost in the tropical (max-plus) trunk.
-
-In a max-plus trunk every path into the CLS token runs through a maximum, which reads one input, so
-counts may not reach CLS. This fits a ridge probe for material, king, pawn and bishop targets on the
-CLS token and on the mean over all 65 tokens, for both the tropical net and the transformer. A big
-gain from pooling means the information is in the trunk but not routed to CLS. The probe is fitted
-on one half and scored on the other.
-
-    python chess/chess_diag.py [N_POSITIONS]
-"""
 import os, sys, json
 import numpy as np, torch
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -42,7 +32,6 @@ def load(arch):
 
 @torch.no_grad()
 def representations(model, ids, cast, is_trop):
-    """Final-layer token stack, before the readout picks CLS out of it."""
     if is_trop:
         B = ids.shape[0]
         x = model.piece(ids) + model.pos(model.posidx)[None]
@@ -59,7 +48,6 @@ def representations(model, ids, cast, is_trop):
 
 
 def ridge_r2(X, y, lam=1.0):
-    """Fit on the first half, score on the second. R2 of 1 is perfect, 0 is predicting the mean."""
     n = len(X) // 2
     Xtr, ytr, Xte, yte = X[:n], y[:n], X[n:], y[n:]
     mu, sd = Xtr.mean(0, keepdims=True), Xtr.std(0, keepdims=True) + 1e-6

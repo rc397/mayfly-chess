@@ -40,7 +40,6 @@ def sf_path():
 
 
 def wc(cp):
-    """The Lichess win-chance curve on centipawns from the mover's side, mate as 10 pawns."""
     return 2 / (1 + math.exp(-0.00368 * cp)) - 1
 
 
@@ -52,13 +51,11 @@ def cp_of(score, side):
 
 
 def candidates():
-    """(fen, move uci, game id, source) for every blunder game in the reviews."""
     out = []
     for d in filter(None, E("REVIEWS", paths.under("analysis_20260926") + ";" + paths.under("analysis_20260928")).split(";")):
         res = os.path.join(d, "result.json")
         cls = os.path.join(d, "classes.json")
         if os.path.exists(res):
-            # result.json reviews, the first move of the game that dropped 0.3 from above -3
             for g in json.load(open(res)):
                 if g.get("cls") != "blunder":
                     continue
@@ -66,7 +63,6 @@ def candidates():
                 b = chess.Board(m["fen"])
                 out.append((m["fen"], b.parse_san(m["san"]).uci(), g["id"], os.path.basename(d)))
         elif os.path.exists(cls):
-            # classes.json reviews name the decisive ply, v4's games only
             games = {g["id"]: g for g in json.load(open(os.path.join(d, "games.json")))}
             for c in json.load(open(cls)):
                 if not c["cause"].startswith("blunder"):

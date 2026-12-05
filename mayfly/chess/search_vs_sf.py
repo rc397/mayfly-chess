@@ -1,11 +1,3 @@
-"""
-search_vs_sf plays SearchPlayer (alpha-beta on the value head) against Stockfish at a few Skill levels.
-
-N games per level with alternating colours, using the opening book in repertoire.py when it is there.
-Prints W/D/L and the score per level. The level where the score crosses 50% gives a rough Elo.
-
-  python chess/search_vs_sf.py [N=4] [DEPTH=3] [LEVELS=0,2,4]
-"""
 import os, sys, torch, chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from search import SearchPlayer

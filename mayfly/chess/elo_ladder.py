@@ -1,17 +1,3 @@
-"""Measure every frozen version at several search depths against one fixed Stockfish.
-
-Each cell is a version at a visit count (0 is the bare network) against the same opponent, Stockfish
-Skill Level 0 at 100 ms a move by default, so the whole grid reads against one yardstick. Cells run
-one at a time, cheapest depth first across all versions, since parallel processes on one GPU were
-measured at half the total throughput. Every finished cell is a JSON line in
-elo_ladder_<version>.jsonl, written by elo_vs_sf, and cells already there are skipped, so a re-run
-resumes. Each version plays its own sealed search (elo_vs_sf applies pinned_search).
-
-    python chess/elo_ladder.py            run whatever is missing, then print the grid
-    python chess/elo_ladder.py --table    print the grid from what is on disk
-    env VERSIONS=mayfly_v1.pt,mayfly_v2.pt,mayfly_v3.pt, VISITS=0,100,400,1600, GAMES=24,
-        LEVEL=0, SF_MS=100, PARALLEL=0 (1 runs one process per version, which is slower)
-"""
 import os, sys, json, time, subprocess, threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -22,14 +8,10 @@ GAMES = int(E("GAMES", 24))
 LEVEL = int(E("LEVEL", 0))
 SF_MS = int(E("SF_MS", 100))
 OUT = E("OUT", HERE)
-# One at a time by default. Three processes on one GPU ran each search about six times slower than one
-# alone, half the total throughput, since Windows time-slices the GPU coarsely and these searches are
-# many small batched forwards. PARALLEL=1 runs one process per version.
+# one at a time by default. three processes on one gpu ran each search about
+# six times slower than one alone, windows time-slices the gpu coarsely
 PARALLEL = E("PARALLEL", "0") == "1"
-# passed through to elo_vs_sf and part of a cell's protocol, off by default
 PONDER = E("PONDER", "0") == "1"
-# BOOK=b has elo_vs_sf play its second opening book under its own protocol tag, so a book-b row never
-# counts as an ordinary ladder cell or the other way round
 BOOK_B_TAG = "book2b-draw2"
 BOOK_B = E("BOOK", "").lower() == "b"
 
@@ -39,7 +21,6 @@ def results_path(ver):
 
 
 def done_cells(ver):
-    """The (visits) already measured for this version under THIS protocol."""
     got = {}
     try:
         with open(results_path(ver), encoding="utf-8") as fh:
@@ -66,13 +47,11 @@ def worker(ver):
         run_cell(ver, v)
 
 
-# A failed cell fails the run. Failures are collected and the run exits 1 at the end, so the queue's
-# retry resumes it game by game.
+# a failed cell fails the run, at the end, so the queues retry resumes it game by game
 FAILED = []
-# what the opponent is called, 100 and above is a UCI_Elo rating, below it a Skill Level
 RUNG = (f"UCI_Elo {LEVEL}" if LEVEL >= 100 else
         f"rung {LEVEL} (Skill 20 with {float(E('RUNG_RATIO', 2 ** 0.5)) ** (LEVEL - 20):.2f}x the time)" if LEVEL > 20
-        else f"Skill Level {LEVEL}")      # past Skill 20, elo_vs_sf.py gives Skill 20 more time a rung
+        else f"Skill Level {LEVEL}")
 
 
 def run_cell(ver, v):
@@ -81,8 +60,7 @@ def run_cell(ver, v):
         print(f"  {ver} at {v} visits: already measured, skipping", flush=True)
         return
     env = dict(os.environ, VERSION=ver, LEVELS=str(LEVEL), SF_MS=str(SF_MS),
-               # this cell's visits, not the ladder's list, since play_web reads VISITS as one
-               # number at import
+               # this cells visits, play_web reads VISITS as one number at import
                VISITS=str(v),
                RESULTS=results_path(ver), PONDER=("1" if PONDER else "0"),
                # bounded so torch and numpy do not starve the Stockfish beside them

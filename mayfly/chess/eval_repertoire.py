@@ -1,13 +1,3 @@
-"""Compare the base network with the repertoire fine-tuned one on held-out repertoire positions.
-
-Loads ckpt_chess_net.pt and ckpt_chess_net_rep.pt and scores both on repertoire_fens.txt positions
-that were not in the annotated training slice (index % 7 != 0, since annotation took fens[::7]). For
-each position it records top-1 agreement with Stockfish at depth 12 and a clamped centipawn loss,
-skipping decided positions.
-
-    python chess/eval_repertoire.py [N_POS=400]
-    run after train_chess_finetune.py has written ckpt_chess_net_rep.pt
-"""
 import os, sys, random
 import torch, chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -29,7 +19,7 @@ rep = load(rep_path) if os.path.exists(rep_path) else None
 print(f"base vs rep={'loaded' if rep else 'MISSING'} on {device}", flush=True)
 
 all_fens = [l.strip() for l in open(FENS, encoding="utf-8") if l.strip()]
-held = [f for i, f in enumerate(all_fens) if i % 7 != 0]      # held out, not in the annotated fens[::7] slice
+held = [f for i, f in enumerate(all_fens) if i % 7 != 0]      # held out, not in the annotated every 7th slice
 random.shuffle(held); held = held[:N_POS * 3]                  # oversample, since many get skipped as decided
 
 eng = chess.engine.SimpleEngine.popen_uci(SF)

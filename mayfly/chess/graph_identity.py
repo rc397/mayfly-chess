@@ -1,12 +1,3 @@
-"""Check that a CUDA graph of the engine's autocast forward pass matches the eager pass bit for bit.
-
-The engine runs fp32 weights under bfloat16 autocast with no graph, and much of a search is Python
-launching that pass's kernels. FAST_EVAL's graph casts the weights to bfloat16 permanently, which
-changes the numbers, so a sealed version cannot use it. This captures the same autocast pass with fp32
-weights and the autocast cache off inside the graph (each replay casts the weights itself, to the same
-bfloat16 values), one graph per batch size, and compares every output with the eager pass on batches
-the graph was not captured on. It only prints.
-"""
 import os
 import statistics
 import sys
@@ -50,7 +41,6 @@ def tensors(ns):
 
 @torch.inference_mode()
 def eager(x):
-    # search() holds one autocast context for the whole search and _dispatch opens its own inside it
     with torch.autocast("cuda", torch.bfloat16):
         with torch.autocast("cuda", torch.bfloat16):
             out = m(*x)
@@ -63,7 +53,7 @@ POOL = torch.cuda.graph_pool_handle()
 @torch.inference_mode()
 def capture(x):
     static = [a.clone() for a in x]
-    with torch.autocast("cuda", torch.bfloat16):            # as inside a search
+    with torch.autocast("cuda", torch.bfloat16):
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(side):

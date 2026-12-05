@@ -1,19 +1,3 @@
-r"""Separate the model's error from the noise in a shallow Stockfish reference.
-
-The leaf value's correlation with Stockfish at a shallow depth mixes two things, how much the model
-fails to learn from its teacher (ChessBench, 50 ms a move) and how noisy the shallow reference is
-itself. Every position is scored twice, shallow and deep, and three correlations come out.
-
-  r(model, shallow)   the usual measurement
-  r(model, deep)      the model against a better yardstick
-  r(shallow, deep)    the ceiling, since the shallow reference cannot measure the model more
-                      reliably than it agrees with the deep one
-
-A model that tracks the shallow reference better than the deep one has learned its teacher,
-mistakes included, so deeper labels (deep_label.py) are the lever rather than more labels.
-
-  python chess/ref_depth.py [POSITIONS] [SHALLOW_MS] [DEEP_MS]
-"""
 import os, sys, math
 import chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

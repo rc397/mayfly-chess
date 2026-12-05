@@ -1,12 +1,3 @@
-"""Benchmark FAST_EVAL against autocast and check it does not change the move.
-
-Two searches on the same weights, position and visit count, one with FAST_EVAL off (autocast, ragged
-batches) and one with it on (the trunk cast to bfloat16 once, batches padded to a fixed shape). Prints
-visits per second for each and whether the move, root visit counts and evaluation match, since a
-frozen version must stay the same opponent.
-
-    python chess/fast_eval_bench.py [VISITS]     env VERSION=mayfly_v4.pt, FEN
-"""
 import os, sys, time, contextlib
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 

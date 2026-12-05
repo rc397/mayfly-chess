@@ -1,14 +1,3 @@
-"""Find out why the search's batches of 48 run part empty.
-
-The collection loop in search stops when the batch is full, when the visit target is reached, or after
-4 * batch tries (the saturation cap of 192). A try can also end without filling a slot, through a
-collision, a terminal, a repetition, a tablebase hit or a cache hit. _descend is called once per try,
-so counting its calls between two _evaluate calls gives the tries for each batch without touching the
-search code. The second half times the forward pass against batch size, to see whether fuller batches
-would be nearly free. GPU timings are inflated if a trainer shares the card, but the fill counts are not.
-
-    python chess/batch_why.py [POSITIONS] [VISITS]
-"""
 import os, sys, glob, random, time, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

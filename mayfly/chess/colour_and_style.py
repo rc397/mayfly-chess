@@ -1,16 +1,3 @@
-"""Two checks on the policy corpus, colour recoverability and pawn-move style.
-
-The board is mirrored into the side to move's frame, so the network cannot see its colour directly.
-Colour may still be inferable from which positions occur, since chess is symmetric in its rules but
-not in its distribution. A probe tries to predict the original colour (ply parity) from the canonical
-board. High accuracy means the network can condition on colour implicitly.
-
-The second check measures how often the corpus's own best move is a pawn move, or a rook-pawn move,
-for each source, to see whether a strong pawn-pushing tendency in the model comes from the data.
-
-    python chess/colour_and_style.py [N_PER_SOURCE]
-    env SHARDS (shard folder)
-"""
 import os, sys, glob, collections
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -25,7 +12,6 @@ N = int(sys.argv[1]) if len(sys.argv) > 1 else 200_000
 
 
 def load(prefix, n, seed=0):
-    """Rows from this source's shards, sampled across files rather than from one of them."""
     paths = sorted(glob.glob(os.path.join(SHARDS, prefix + "_*.bin")))
     if not paths:
         return None
@@ -49,7 +35,6 @@ def from_square(idx):
 
 
 def style(rows):
-    """What piece does the corpus's own best move move, in the mover's frame?"""
     ids = rows["ids"]
     f = np.array([from_square(i) for i in rows["mv"][:, 0]])
     piece = ids[np.arange(len(rows)), f]

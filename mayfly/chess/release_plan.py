@@ -1,23 +1,3 @@
-r"""When the next version's candidate is cut, and what it has to beat.
-
-Time is the main run's own training hours (train_av's trained_hours, read off its log, so a cooldown that
-pauses the run never counts), from one release cut to the next.
-  - A version's first candidate is cut WINDOW hours after the last release's cut, and the window doubles
-    with each version.
-  - After a candidate fails, another is cut every RETEST_HOURS (336) until one passes.
-  - The gate (release_verdict.py) is more than half the points against Stockfish Skill BAR at 6,400 visits.
-    v5's bar is Skill 15, and each later bar is 3 above the first rung its predecessor's released candidate
-    failed. A bar rung between 40 and 50 percent plays 24 more games on a second book and is decided on all
-    48. A release whose climb beat every rung it was given leaves the next bar unset (None), with a note.
-
-release_plan.json, beside the candidates, is the state. It goes from "waiting" to "cooling" (a cooldown
-launched at the cut) to "testing" (the candidate's climb queued), and release_verdict.py moves it back to
-"waiting" for the next version or the retest.
-  {"version": chased, "bar": its Skill, "window": its window in hours, "retest_hours": 336,
-   "last_release": {"version", "cut_hours"}, "next_cut_hours": when the next candidate is cut,
-   "state": "waiting" | "cooling" | "testing", "current": the attempt under way, or null,
-   "history": every attempt, passed or not}
-"""
 import json
 import os
 import re
@@ -38,16 +18,10 @@ HOURS_RE = re.compile(r"\s(\d+(?:\.\d+)?)h\s*$")
 
 
 def bar_for(version):
-    """The bar a run without release_plan.json can know, v5's.
-
-    Every later bar comes from the plan, set by the verdict that released the version before (bar_after)."""
     return FIRST_BAR if version == FIRST_VERSION else None
 
 
 def bar_after(failed_rung):
-    """The next version's bar, BAR_STEP above the first rung the released candidate failed.
-
-    None when its climb failed none of the rungs it was given."""
     return None if failed_rung is None else failed_rung + BAR_STEP
 
 
@@ -63,8 +37,6 @@ def save(plan, path=PLAN):
 
 
 def main_hours(log=TRAIN_LOG):
-    """The main run's trained hours, from the last line of its log that ends in one ("... 450.94h"), or None
-    when the log has none. Only the tail is read, so a month-long log costs nothing."""
     try:
         with open(log, "rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -80,10 +52,6 @@ def main_hours(log=TRAIN_LOG):
 
 
 def on_verdict(plan, candidate, passed, cut_hours, detail, failed_rung=None):
-    """The plan after a verdict, changed in place and returned.
-
-    On a pass, the next version, its doubled window and its bar (3 above failed_rung, the first rung the
-    released candidate failed). On a fail, a retest RETEST_HOURS after this cut."""
     plan.setdefault("history", []).append(
         {"version": plan["version"], "candidate": candidate, "cut_hours": cut_hours, "passed": bool(passed),
          "bar": plan["bar"], "failed_rung": failed_rung, "at": time.strftime("%Y-%m-%d %H:%M"),

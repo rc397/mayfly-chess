@@ -1,17 +1,3 @@
-"""A/B test of route 1, MayFly's own positions scored by Stockfish, as a share of the action-value rows.
-
-The main run is paused at its next save (iteration X). An arm then trains from X for STEPS steps with route 1
-off (DP_SHARE=0), as train_av.py copied to abtest_train.py so supervise.py does not treat it as the main
-trainer. It has its own checkpoint folder and its own copy of versions.json, so it can never freeze a version.
-The main run resumes and its checkpoint at X + STEPS is kept. All three models are then scored on held-out
-action values (own positions, ChessBench, Lichess deep evals) and on a set of real blunders with no search.
-result.txt holds the table.
-
-status.json keeps the phase, so a re-run carries on where it stopped.
-
-    python abtest_route1.py       STEPS=300000, ROOT sets the work folder
-    DRY=1                         quick code-path check, 200 steps, tiny batches, no pause
-"""
 import glob
 import json
 import os
@@ -26,7 +12,7 @@ import paths
 HERE = os.path.dirname(os.path.abspath(__file__))
 E = os.environ.get
 DRY = E("DRY", "0") == "1"
-LIVE = E("LIVE", HERE)                    # the live code folder, where training.paused and autostart.json live
+LIVE = E("LIVE", HERE)
 CK = paths.CKPT
 SHARDS = paths.SHARDS
 STEPS = int(E("STEPS", 200 if DRY else 300000))
@@ -85,7 +71,6 @@ def load_ckpt(path):
 
 
 def keep_weights(src, dst):
-    """Save only the model, its cfg and its iteration, written whole."""
     import torch
     ck = load_ckpt(src)
     torch.save({k: ck[k] for k in ("model", "cfg", "iter", "val") if k in ck}, dst + ".tmp")
@@ -94,8 +79,6 @@ def keep_weights(src, dst):
 
 
 def pause_main():
-    """Pause the main run as cooldown.py does. training.paused stops supervise.py restarting the trainer, and
-    the trainer is stopped right after its next resume checkpoint, so nothing trained is lost."""
     if os.path.exists(PAUSED):
         say("main run: already paused by someone else; it will be left paused at the end")
         return
@@ -173,7 +156,6 @@ def run_arm(st):
 
 
 def main_iteration():
-    """The main run's latest iteration, from its log (cheap), or None."""
     try:
         with open(MAIN_LOG, "rb") as fh:
             fh.seek(max(0, os.path.getsize(MAIN_LOG) - 20000))
@@ -265,9 +247,6 @@ def evaluate(st):
             i = j
         return 100 * hit / max(1, tot)
 
-    # Real blunders from MayFly's own games, seen with no search. For each, the q head's value of Stockfish's
-    # refutation against Stockfish's own value, and where Stockfish's best move from the position before sits in
-    # the policy. Some of these positions are in route 1, which favours the main run on exactly these.
     import chess
     from encode import board_to_ids, clock_and_ep
     from moves import move_to_idx

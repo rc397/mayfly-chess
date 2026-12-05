@@ -1,31 +1,11 @@
-r"""search_match plays one network against itself with two different searches and reports the Elo.
-
-The network, openings, colours and adjudicator are the same on both sides, so only the search differs.
-Agreement with Stockfish on a few dozen positions is too noisy to see changes of this size, so this plays
-games and prints the interval.
-
-  python chess/search_match.py "power_p=2.0" [GAMES] [VISITS]
-  python chess/search_match.py "mcgs=1" 60 200
-  python chess/search_match.py "power_p=2.0,mcgs=1,early_stop=1" 80 200
-
-There is no pondering here. A ponder carries an unequal number of visits into the next search, and this
-harness compares two searches at an identical budget. `elo_vs_sf.py` ponders by default and records it.
-
-A is the baseline and B is the baseline plus the options given, so a positive Elo means the change helped.
-Options are set on the MCTS object after construction. BASE=mayfly_v3.pt starts both sides from v3's
-sealed search, so a run keeps its meaning when the defaults change. A_OPTS adds settings to the baseline
-side only. Without BASE both sides start from the constructor's defaults.
-
-  env: VERSION=mayfly_v3.pt  BASE=mayfly_v3.pt  A_OPTS=  RESULTS=search_match.jsonl  SF_MS=200
-"""
 import os, sys, glob, random, math, time
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import paths
 
 E = os.environ.get
-# Parsed defensively, because clock_match imports this module for its openings and Elo helpers, and
-# the importer's arguments are not this script's.
+# parsed defensively, clock_match imports this module
+# and the importers arguments are not this scripts
 def _arg(i, default, cast=str):
     try:
         return cast(sys.argv[i])
@@ -38,7 +18,6 @@ GAMES = _arg(2, 60, int)
 VISITS = _arg(3, 200, int)
 SF_MS = int(E("SF_MS", 200))
 MAX_PLIES = int(E("MAX_PLIES", 200))
-# openings from chess/twic if it is there, else from the data root
 PGN_DIR = E("PGN", os.path.join(HERE, "twic") if os.path.isdir(os.path.join(HERE, "twic"))
             else paths.under("twic"))
 
@@ -106,8 +85,7 @@ if __name__ == "__main__":
     if base_name and not base:
         raise SystemExit(f"BASE={base_name} has no sealed search")
     pairs = GAMES // 2
-    # OPENING_SEED picks a different set of openings, for confirming a tuned winner on unseen ones.
-    # 23 is the default set.
+    # OPENING_SEED picks a different set of openings, for confirming a tuned winner on unseen ones
     book = openings(pairs, seed=int(E("OPENING_SEED", 23)))
     model, label, _ = load_version(E("VERSION", "mayfly_v2.pt"))
     dev = str(next(model.parameters()).device)
@@ -121,8 +99,8 @@ if __name__ == "__main__":
 
     sf_path = open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
     eng = chess.engine.SimpleEngine.popen_uci(sf_path)
-    # python-chess keeps Stockfish on a non-daemon thread until it exits, so an uncaught exception
-    # would leave the interpreter waiting forever. The engine is killed as shutdown begins.
+    # python-chess keeps stockfish on a non-daemon thread, so an
+    # uncaught exception would leave the interpreter waiting forever
     import threading
     def _kill_engine(e=eng):
         try:
@@ -157,8 +135,8 @@ if __name__ == "__main__":
         trees = {chess.WHITE: build(b_is_white), chess.BLACK: build(not b_is_white)}
         nodes = {True: 0, False: 0}
         plies = 0
-        # Only a draw that has arisen ends a game, as in elo_vs_sf. claim_draw would also end it when
-        # the side to move merely could repeat, even with a mate in one on the board.
+        # only a draw that has arisen ends a game. claim_draw would also end it when
+        # the side to move merely could repeat, even with a mate in one on the board
         over = lambda b: b.is_game_over() or b.is_repetition(3) or b.is_fifty_moves()
         while not over(board) and plies < MAX_PLIES:
             side_is_b = (board.turn == chess.WHITE) == b_is_white
@@ -183,11 +161,10 @@ if __name__ == "__main__":
     t0 = time.time()
     print("")
     print(f"  {'#':>4} {'B as':>6} {'result':>7} {'plies':>6} {'how':>12} {'B score':>8}")
-    # Resumable. With GAMES_LOG set every finished game is appended there, and a rerun replays the
-    # log instead of the games. The openings are seeded, so game k is the same opening and colour.
+    # resumable. with GAMES_LOG set a rerun replays the log instead of the games
     glog = E("GAMES_LOG", "")
     played = {}
-    # The log must be this experiment's, or two experiments would mix into one number.
+    # the log must be this experiments, or two experiments would mix into one number
     spec = json.dumps({"base": base_name, "a": a_opts, "b": opts, "visits": VISITS}, sort_keys=True)
     if glog and os.path.exists(glog):
         for line in open(glog, encoding="utf-8"):
@@ -230,7 +207,7 @@ if __name__ == "__main__":
     eng.quit()
 
     score = b_score / k
-    # Wilson, not Wald. At a shutout Wald's error is zero and the clamps put the low end above the high.
+    # wilson, not wald. at a shutout walds error is zero
     z2 = 1.96 ** 2
     mid = (score + z2 / (2 * k)) / (1 + z2 / k)
     half = 1.96 * math.sqrt(score * (1 - score) / k + z2 / (4 * k * k)) / (1 + z2 / k)

@@ -1,27 +1,3 @@
-r"""make_engine_download builds the Windows download of MayFly as a UCI engine: one folder, no PyTorch, no set-up.
-
-What goes into the folder:
-  mayfly.exe, _internal\   the engine (uci.py and the search code it imports) with Python inside, made by
-                           PyInstaller. PyTorch is left out: the search and the network run in the C++ module.
-  versions\                ONE version: its row in versions.json (the sealed search, its name, its fingerprint)
-                           and its .cnw weight file for the hand-written CUDA net (chess\cudanet)
-  cuda\                    the four NVIDIA libraries the CUDA net loads and the two headers its kernels include,
-                           copied unchanged
-  README.txt, LICENSE.txt, THIRD_PARTY.txt
-
-Only a version sealed with engine "cpp" and cuda_net can be packed, because nothing else runs without PyTorch.
-
-  python chess/make_engine_download.py --version mayfly_v7_beta_2026-11-14.pt --versions-dir D:\versions ^
-      --module-dir chess\cpp\build_notorch --cuda-bin D:\cuda_kit\bin --cuda-include D:\cuda_kit\include --out D:\out
-
-  --module-dir   the folder cpp\build_notorch.bat wrote (the .pyd and the kernels_*.cu files)
-  --cuda-bin     a folder with cublasLt64_12.dll, cudart64_12.dll, nvrtc64_120_0.dll and nvrtc-builtins64_*.dll
-                 (NVIDIA's pip wheels nvidia-cublas-cu12, nvidia-cuda-runtime-cu12 and nvidia-cuda-nvrtc-cu12 hold them)
-  --cuda-include a folder with cuda_fp16.h and cuda_fp16.hpp
-  --cuda-version what to call that CUDA release in THIRD_PARTY.txt (default 12.8)
-  --no-zip       leave the folder and write no zip
-Needs PyInstaller, numpy, scipy and python-chess in the Python that runs it.
-"""
 import argparse
 import glob
 import json
@@ -151,7 +127,7 @@ def main():
     for k in kernels:
         args += ["--add-data", f"{k};."]
     for p in sorted(glob.glob(os.path.join(HERE, "mayfly_*.cp313-win_amd64.pyd"))):
-        if "cppsearch" not in p:                       # the compiled helpers of the Python side, when they are built
+        if "cppsearch" not in p:
             args += ["--add-binary", f"{p};."]
     for mod in ("mcts", "mcts_cpp", "chess_net", "encode", "moves", "lc0_moves", "book", "timectl", "paths",
                 "volunteer.torch_stub", "scipy.stats", "scipy._cyutility", "chess.syzygy"):

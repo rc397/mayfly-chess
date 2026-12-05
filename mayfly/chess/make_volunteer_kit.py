@@ -1,12 +1,3 @@
-"""Build and upload the public Kaggle kit that volunteers run.
-
-  --dataset   create/update rc7530/mayfly-selfplay-public: the self-play code, v6's weights, the Stockfish labeller,
-              a pool of hard positions to label and Stockfish's Linux build
-  --test      push a private test notebook on that dataset (labels for 40 minutes, no accelerator)
-  --notebook  push the public notebook rc7530/mayfly-selfplay-volunteer
-
-Kaggle sets a notebook's visibility when it's created, so the test and public notebooks are separate.
-"""
 import json
 import os
 import shutil

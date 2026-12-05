@@ -1,17 +1,3 @@
-"""
-Render the tropical (max-plus) versus control experiment results into PNGs in chess/figs/.
-
-Reads whatever JSON is on disk and skips what is missing, so it can run at any point.
-
-  python chess/make_figs.py
-
-Inputs, each optional:
-  sweep_trop.json      coordinate-descent sweep, tropical
-  sweep_ctrl.json      coordinate-descent sweep, control
-  hist_long_trop.json  convergence history, tropical
-  hist_long_ctrl.json  convergence history, control
-  strength.json        head-to-head and Stockfish ladder
-"""
 import os, sys, json
 import matplotlib
 matplotlib.use("Agg")
@@ -81,7 +67,6 @@ strength = load("strength.json")
 made = []
 
 
-# ---------------------------------------------------------------- 1. learning rate
 if st or sc:
     fig, ax = plt.subplots(figsize=(6.2, 3.8))
     for sweep, colour, marker, style, label in (
@@ -111,7 +96,6 @@ if st or sc:
     fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 2. every other axis
 panels = []
 for sweep, colour, label in ((st, TROP, "tropical"), (sc, CTRL, "control")):
     if not sweep:
@@ -158,7 +142,6 @@ if panels:
     fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 3. convergence
 if ht or hc:
     fig, axs = plt.subplots(1, 2, figsize=(9.6, 3.9))
     for hist, colour, style, label in ((ht, TROP, "-", "tropical (max-plus)"),
@@ -192,7 +175,6 @@ if ht or hc:
     fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 4. the other heads
 if ht or hc:
     keys = [("bishop", "bishop pair loss (counting probe)", True),
             ("value", "value head loss", False),
@@ -226,7 +208,6 @@ if ht or hc:
         fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 5. playing strength
 if strength and "vs_sf" in strength:
     import math
     n = strength.get("games", 40)
@@ -277,7 +258,6 @@ if strength and "vs_sf" in strength:
     fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 6. the cost of the borrowed lr
 a_t = axis_of(st, "LR")
 if a_t and "3e-4" in a_t["results"] and a_t["chosen"] in a_t["results"]:
     fig, ax = plt.subplots(figsize=(5.0, 3.6))
@@ -301,7 +281,6 @@ if a_t and "3e-4" in a_t["results"] and a_t["chosen"] in a_t["results"]:
 
 
 
-# ---------------------------------------------------------------- 7. test-time training
 ttt, ttt_nm = load("hist_ttt.json"), load("hist_ttt_nomem.json")
 if ttt:
     BUCK = ("0-20", "20-40", "40-70", "70-")
@@ -342,7 +321,6 @@ if ttt:
     fig.savefig(p); plt.close(fig); made.append(p)
 
 
-# ---------------------------------------------------------------- 8. mixer ablation
 ab = load("ablate_mixer.json")
 if ab:
     NAMES = {"base": "nothing", "ts": "learned temp", "norm": "mixer rescaled",

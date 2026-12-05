@@ -1,17 +1,3 @@
-"""
-Check whether individual players differ enough for opponent adaptation to have anything to learn.
-
-If every strong player plays the same move in the same position, opponent adaptation is learning a
-constant. This is model free and compares, over positions that several players reached,
-
-  within-player agreement   two games by the same player from the same position
-  across-player agreement   two games by different players from the same position
-
-Higher within than across means players are individually predictable. Equal means they are not.
-
-  python chess/probe_opponent_signal.py [MAX_GAMES_PER_PLAYER]
-  env: SRC=gm_pgn  MIN_PLY=8  MAX_PLY=40
-"""
 import os, sys, glob, random
 from collections import defaultdict
 import chess, chess.pgn

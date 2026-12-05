@@ -1,19 +1,3 @@
-r"""sf_steps measures the Elo of ladder rungs past Skill 20 by playing Stockfish against itself.
-
-Each rung past 20 is full-strength Stockfish with sqrt(2) times the previous rung's budget (21 = 141 ms,
-22 = 200 ms, 23 = 283 ms at the ladder's 100 ms base). Games are played at fixed nodes rather than time,
-so a busy CPU makes them slower but never different. BASE_NODES is the median node count of the ladder's
-Stockfish at 100 ms with two threads and 256 MB of hash (elo_vs_sf.py) on the reference machine.
-
-Each pair is one rung against the next, plus Skill 19 against Skill 20 for the size of one Skill level.
-Each pair plays OPENINGS balanced TWIC positions (8 to 14 plies in, within 50 centipawns), once from each
-side. Results go one JSON line a game into OUT/games.jsonl, so a rerun carries on and a failed game is
-retried next run. `--report` prints each pair's score and Elo difference with a 95% interval.
-
-  python chess/sf_steps.py [--report]
-  env: SF (default stockfish on PATH)  BASE_NODES=236276  SF_THREADS=2  SF_HASH=256  OPENINGS=200  WORKERS=4
-       OUT (default paths.under("sf_steps"))  PGN (default paths.under("twic"))
-"""
 import glob
 import json
 import math
@@ -39,7 +23,7 @@ OUT = E("OUT", paths.under("sf_steps"))
 PGN = E("PGN", paths.under("twic"))
 MAX_PLIES = 300
 R2 = math.sqrt(2)
-# (name, (skill, nodes) of the first side, (skill, nodes) of the second). The second should be the stronger.
+# name, (skill, nodes) of each side. the second should be the stronger
 PAIRS = [("skill19-vs-20", (19, BASE), (20, BASE)),
          ("rung20-vs-21", (20, BASE), (20, round(BASE * R2))),
          ("rung21-vs-22", (20, round(BASE * R2)), (20, BASE * 2)),
@@ -49,7 +33,6 @@ BOOK = os.path.join(OUT, "openings.json")
 
 
 def make_openings():
-    """OPENINGS balanced positions from the TWIC games, chosen once and kept in OUT\\openings.json."""
     if os.path.exists(BOOK):
         return json.load(open(BOOK, encoding="utf-8"))
     rnd = random.Random(20261008)
@@ -87,8 +70,6 @@ def make_openings():
 
 
 def shut(eng):
-    """Quit an engine, killing one that has not gone within python-chess's 10 s for a quit. On a busy CPU an
-    engine can take longer than that to exit, and the TimeoutError would stop the whole run."""
     try:
         eng.quit()
     except Exception:
@@ -96,8 +77,6 @@ def shut(eng):
 
 
 def play(task):
-    """play_game, with a failed game returned as an error line. main() leaves it off the file, so the run
-    carries on and the next run plays that game again."""
     try:
         return play_game(task)
     except Exception as exc:
@@ -105,8 +84,6 @@ def play(task):
 
 
 def play_game(task):
-    """One game, from (pair name, opening index, True when the second side has White) to its result line. A
-    fresh engine pair each game, so the hash never carries one game's search into the next."""
     name, k, second_white, fen = task
     _, a, b = next(p for p in PAIRS if p[0] == name)
     ea = eb = None

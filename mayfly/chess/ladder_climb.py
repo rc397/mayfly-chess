@@ -1,14 +1,3 @@
-r"""Raise Stockfish's skill level until the version stops winning.
-
-Plays one level at a time, every budget at that level, and stops at the first level the version does
-not beat, since the levels above it would only record the same result more slowly. Cells go into the
-file elo_ladder.py writes, with the level recorded, so a measured cell is skipped and a stopped run
-resumes where it left off.
-
-  python chess/ladder_climb.py
-  env: VERSION=mayfly_v4.pt  LEVELS=2,3,4,5,6,7,8  VISITS=0,400,1600,6400  GAMES=24
-       SF_MS=100  STOP=0.5  OUT=<dir>  PONDER=0
-"""
 import os, sys, json, subprocess, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -22,7 +11,6 @@ OUT = E("OUT", HERE)
 
 
 def cells(level):
-    """{visits: score} already measured for this version at this level."""
     path = os.path.join(OUT, f"elo_ladder_{VERSION.replace('.pt', '')}.jsonl")
     got = {}
     if not os.path.exists(path):
@@ -33,9 +21,8 @@ def cells(level):
             r = json.loads(line)
         except ValueError:
             continue                        # blank, or the torn last line of a killed run
-        # Match the protocol elo_ladder skips on, so a row played at another SF_MS or with
-        # pondering on is never what this climb is judged on. elo_vs_sf records ponder only for
-        # a searched cell.
+        # match the protocol elo_ladder skips on, so a row played at another
+        # SF_MS or with pondering on is never what this climb is judged on
         if (int(r.get("level", -1)) == level and int(r.get("games", 0)) == int(GAMES)
                 and int(r.get("sf_ms", -1)) == int(SF_MS)
                 and r.get("protocol") != "book2b-draw2"    # the verdict's near-miss games, never a rung
@@ -53,9 +40,8 @@ for level in LEVELS:
     t0 = time.time()
     rc = subprocess.call([sys.executable, os.path.join(HERE, "elo_ladder.py")], env=env, cwd=HERE)
     got = cells(level)
-    # Judge only on the budgets this climb was asked for, all of them. Another budget on file for
-    # the same level must not decide it. A missing cell fails the climb (exit 1) so a retry can
-    # resume it game by game.
+    # judge only on the budgets this climb was asked for, all of
+    # them. a missing cell fails the climb so a retry can resume it
     asked = sorted(int(x) for x in str(VISITS).split(",") if x.strip())
     missing = [v for v in asked if v not in got]
     if missing:

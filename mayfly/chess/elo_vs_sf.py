@@ -1,18 +1,3 @@
-"""Measure MayFly's strength against Stockfish at fixed levels, at one search budget.
-
-The result depends on the search budget, so it is always reported with the visits per move (the board's
-default of 400 by default). Several levels are played, since a shutout only bounds the gap. Levels of
-1320 and up use UCI_LimitStrength with that UCI_Elo, and an estimate per level is
-SF_Elo + 400*log10(S/(1-S)), combined with weights by how far from a shutout each was. Levels up to 20
-are Skill Levels, which are not an Elo scale, so those rows report only a score. Levels 21 to 99 are
-Skill 20 with more time per move (RUNG_RATIO per rung). Twelve standard openings are built in, each
-played from both sides, since the search picks moves by argmax.
-
-    python chess/elo_vs_sf.py [GAMES_PER_LEVEL] [VISITS]
-    env VERSION=mayfly_v2.pt, LEVELS=0,3,1320, SF_MS=100, MAX_PLIES=200, RESULTS (jsonl path),
-        OPTS (search settings "k=v,k=v" on top of the seal), PONDER=0, BOOK (b for the second book)
-    VISITS 0 plays the bare network, above 0 the version's sealed search.
-"""
 import os, sys, threading, math, time
 import chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -21,14 +6,12 @@ E = os.environ.get
 # the queue runner passes no arguments to a script it does not know, so GAMES and VISITS can be set instead
 PER_LEVEL = int(sys.argv[1]) if len(sys.argv) > 1 else int(E("GAMES", 20))
 VISITS = int(sys.argv[2]) if len(sys.argv) > 2 else int(E("VISITS", 400))
-# Search settings on top of the seal, "k=v,k=v", for testing changes against an opponent that punishes
-# blunders. Part of the cell key, so a cell with settings never resumes into one without.
 OPTS = E("OPTS", "")
 LEVELS = [int(x) for x in E("LEVELS", "0,3,1320").split(",")]
 SF_MS = int(E("SF_MS", 100))
 MAX_PLIES = int(E("MAX_PLIES", 200))
 
-# Twelve standard openings, eight to ten plies in. Named so a result can be read by eye.
+# twelve standard openings, eight to ten plies in
 BOOK = [
     ("Ruy Lopez",        "r1bqkbnr/1ppp1ppp/p1n5/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 1 4"),
     ("Italian",          "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4"),
@@ -43,12 +26,9 @@ BOOK = [
     ("Scandinavian",     "rnb1kbnr/ppp1pppp/8/q7/8/2N5/PPPP1PPP/R1BQKBNR w KQkq - 2 4"),
     ("Pirc",             "rnbqkb1r/ppp1pppp/3p1n2/8/3PP3/2N5/PPP2PPP/R1BQKBNR b KQkq - 1 3"),
 ]
-# Each opening is played twice in a row, once from each side. The protocol tag in cell_key keeps results
-# from older book versions apart.
+# each opening is played twice in a row, once from each side
 PROTOCOL = "book2-draw2"
-# A second book of twelve other openings, for release_verdict.py's extension games when a candidate's
-# score lands just under its bar. Replaying the first book would mostly repeat the same games. It runs
-# under its own protocol tag (BOOK=b), and other readers of the ladder results leave those rows out.
+# a second book for the extension games, replaying the first would mostly repeat the same games
 BOOK_B = [
     ("Scotch",            "r1bqkbnr/pppp1ppp/2n5/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq - 0 4"),
     ("Petroff",           "rnbqkb1r/ppp2ppp/3p4/8/4n3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 5"),
@@ -66,14 +46,12 @@ BOOK_B = [
 PROTOCOL_B = "book2b-draw2"
 if E("BOOK", "").lower() == "b":
     BOOK, PROTOCOL = BOOK_B, PROTOCOL_B
-# Rungs past Skill 20. Skill 20 is Stockfish with no handicap, so a level from 21 to 99 is Skill 20 given
-# RUNG_RATIO times the rung below's time a move (21 is SF_MS x 1.41, 22 x 2, 23 x 2.83, 24 x 4). Measured
-# with sf_steps.py, a rung is about +31 Elo. Levels of 100 and up stay UCI_Elo.
+# skill 20 is stockfish with no handicap, so 21 to 99 is skill 20 given
+# more time a rung. measured with sf_steps.py a rung is about +31 elo
 RUNG_RATIO = float(E("RUNG_RATIO", math.sqrt(2)))
 
 
 def move_ms(target):
-    """Stockfish's time a move at this level, SF_MS, or for a rung past Skill 20 SF_MS times RUNG_RATIO a rung."""
     return SF_MS * RUNG_RATIO ** (target - 20) if 20 < target < 100 else SF_MS
 
 
@@ -93,8 +71,6 @@ def _kill(engine):
 
 
 def game_over(board):
-    """Over by the rules, or by a threefold or fifty-move state that has actually arisen. Not
-    claim_draw, which would end a game when the side to move merely could claim."""
     return board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves()
 
 
@@ -105,7 +81,6 @@ def game_result(board):
 
 
 def elo_gap(score):
-    """How much stronger the scorer is, in Elo, from a match score."""
     score = min(max(score, 1e-6), 1 - 1e-6)
     return 400.0 * math.log10(score / (1.0 - score))
 
@@ -125,8 +100,7 @@ if __name__ == "__main__":
         for kv in filter(None, (x.strip() for x in OPTS.split(","))):
             k, _, v = kv.partition("=")
             SEALED[k.strip()] = {"true": True, "false": False}.get(v.strip().lower(), v.strip())
-    # Pondering is off by default, since a pondering cell searches VISITS on top of what it carried
-    # and would mix two budgets in one table. PONDER=1 is recorded in the row and the cell key.
+    # pondering is off by default, a pondering cell would mix two budgets in one table
     PONDER = E("PONDER", "0") == "1"
     if VISITS > 0 and not SEALED:
         raise SystemExit(f"{VERSION} has no sealed search; refusing to measure it on today's")
@@ -148,8 +122,6 @@ if __name__ == "__main__":
     for target in LEVELS:
         rated = target >= 100
         eng = chess.engine.SimpleEngine.popen_uci(sf_path)
-        # python-chess keeps an engine on a non-daemon thread, so an uncaught exception would leave
-        # the interpreter waiting forever. Every engine opened here is killed as shutdown begins.
         threading._register_atexit(lambda e=eng: _kill(e))
         try:
             if rated:
@@ -164,9 +136,8 @@ if __name__ == "__main__":
 
         score = 0.0
         w = d = l = 0
-        # Resumable per game. Each finished game is logged first, so a crash costs one game. The key
-        # holds everything that defines the cell, including the Stockfish build and whether tablebases
-        # were present, so a log from a different protocol is never replayed into this one.
+        # resumable per game. the key holds everything that defines the cell, so
+        # a log from a different protocol is never replayed into this one
         sf_name = eng.id.get("name", "?")
         import mcts as _mcts
         tb_on = bool(_mcts.tablebase() is not None and SEALED.get("use_tb", True))
@@ -211,8 +182,6 @@ if __name__ == "__main__":
                     tree.stop()
                     ponder_thread.join(timeout=10)
                     if ponder_thread.is_alive():
-                        # still walking the tree and the next search clears the flag, so wait it
-                        # out as uci.py and the board do
                         ponder_thread.join()
             while not game_over(board) and plies < MAX_PLIES:
                 mf_turn = (board.turn == chess.WHITE) == mf_white
@@ -224,21 +193,20 @@ if __name__ == "__main__":
                         mv, info = tree.search(board, visits=VISITS, reuse=True)
                         mf_carried += int(info.get("carried", 0))
                     else:
-                        # the seal's castle_prior too, since v4 keeps O-O at e1h1 and read at e1g1
-                        # the bare network never castles
+                        # the seals castle_prior too, v4 keeps O-O at e1h1
+                        # and read at e1g1 the bare net never castles
                         mv = policy_move(model, board, dev, SEALED.get("policy_head", "cls"),
                                          castle=SEALED.get("castle_prior", "king"))
                     mf_secs += time.perf_counter() - t0m
                     mf_moves += 1
                 else:
-                    # a dead or stuck Stockfish ends the run rather than drawing the game, so the
-                    # queue's retry replays the game against a fresh engine
+                    # a dead or stuck stockfish ends the run, not draws the game, so
+                    # the queues retry replays it against a fresh engine
                     mv = eng.play(board, chess.engine.Limit(time=move_ms(target) / 1000.0)).move
                 if mv is None or mv not in board.legal_moves:
                     break
                 board.push(mv)
                 plies += 1
-                # think on the opponent's time as the board does, the next search reuses the tree
                 if PONDER and VISITS > 0 and mf_turn and not game_over(board):
                     tree.abort.clear()
                     ponder_thread = threading.Thread(
@@ -268,7 +236,6 @@ if __name__ == "__main__":
                     fh.write(json.dumps({"cell": cell_key, "g": g, "s": s, "plies": plies,
                                          "secs": mf_secs, "moves": mf_moves,
                                          "carried": mf_carried}) + chr(10))
-                # the game itself as PGN beside its result, for logging only
                 try:
                     import chess.pgn
                     pg = chess.pgn.Game.from_board(board)
@@ -276,7 +243,7 @@ if __name__ == "__main__":
                     opp = f"Stockfish {rung_name(target)}"
                     pg.headers["Event"] = f"MayFly ladder: {opp}, {move_ms(target):.0f} ms a move"
                     pg.headers["Round"] = str(g + 1)
-                    pg.headers["Opening"] = name              # the book line the game started from
+                    pg.headers["Opening"] = name
                     pg.headers["White"], pg.headers["Black"] = ((me, opp) if mf_white else (opp, me))
                     pg.headers["Result"] = {1.0: "1-0", 0.0: "0-1"}.get(ws, "1/2-1/2")
                     pg.headers["Date"] = time.strftime("%Y.%m.%d")
@@ -317,7 +284,6 @@ if __name__ == "__main__":
                    "sf_ms": SF_MS, "sf_ms_move": round(move_ms(target), 1), "games": PER_LEVEL, "w": w, "d": d, "l": l, "score": pct,
                    "elo_gap": elo_gap(pct), "est": est, "lo": lo, "hi": hi,
                    "secs_per_move": secs_total / max(moves_total, 1),
-                   # a pondering cell searched VISITS on top of this much carry, so it is flagged
                    "ponder": bool(PONDER and VISITS > 0),
                    "carried_per_move": round(carried_total / max(moves_total, 1), 1),
                    "search": SEALED if VISITS > 0 else "none", "opts": OPTS,
@@ -335,7 +301,7 @@ if __name__ == "__main__":
         iv = f"{lo:.0f} to {hi:.0f}" if est is not None else "not an Elo scale"
         print(f"  {name:>18} {100*pct:>6.1f}% {f'{w}-{d}-{l}':>10} {cell:>12} {iv:>18}")
 
-    # weight each level by how informative it was, since a shutout bounds the answer but does not locate it
+    # weight each level by how informative it was, a shutout bounds the answer but doesnt locate it
     useful = [(t, p, e) for t, r, p, e, lo, hi, w, d, l in results
               if r and e is not None and 0.05 < p < 0.95]
     print("")
@@ -353,9 +319,6 @@ if __name__ == "__main__":
         elif highs and not lows:
             print(f"  Lost every level tested. MayFly is BELOW {min(highs)}; test lower.")
         else:
-            # a Skill Level row still locates the engine even though it cannot rate it, so report
-            # the gap and refuse only the Elo
-
             skill = [(t, p) for t, r, p, _, _, _, _, _, _ in results if not r and 0.02 < p < 0.98]
             if skill:
                 for t, p in skill:

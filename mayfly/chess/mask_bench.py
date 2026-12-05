@@ -1,10 +1,3 @@
-r"""Measure what the legal move mask in pack.batch_tensors costs the policy loader.
-
-Times batch_tensors with and without the mask on real records from the shards, since the cost
-depends on the number of legal moves, and compares the rate with NEED, what the trainer consumes.
-
-  python chess/mask_bench.py [BATCH_SIZE] [BATCHES]      env: SHARDS=<data>/shards
-"""
 import os, sys, time, glob
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np

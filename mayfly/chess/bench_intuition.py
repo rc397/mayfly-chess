@@ -1,12 +1,3 @@
-"""Test whether the network's first move, with no search, deals with a hanging piece.
-
-Takes held-out positions where passing would lose two points or more, asks each network for its top
-moves in one forward pass, and counts a move as a save if the opponent's best capture afterwards is
-worth less than two. Material is scored two plies deep (the capture minus the cheapest recapture),
-which is approximate but the same for both architectures.
-
-    python chess/bench_intuition.py [N_POSITIONS]
-"""
 import os, sys, json
 import chess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,7 +11,6 @@ V = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN
 
 
 def best_capture_gain(board):
-    """Material the side to move wins with its best single capture, allowing for one recapture."""
     best = 0.0
     for m in board.legal_moves:
         if not board.is_capture(m):
@@ -38,7 +28,6 @@ def best_capture_gain(board):
 
 
 def threat_if_i_do_nothing(board):
-    """What the opponent wins if the side to move passes, using python-chess's null move."""
     if board.is_check():
         return None                      # in check the whole position is forcing, so skip it
     t = board.copy()

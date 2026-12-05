@@ -1,16 +1,3 @@
-"""Test Adam's beta2 with three short runs from the same paused checkpoint and data stream.
-
-Run while the main training is paused. Each arm is train_av.py with a fixed DATA_SEED, STEPS steps each.
-    a  beta2 0.95, the main run's setting and the control
-    b  beta2 0.999, a second-moment half-life of about 690 steps
-    c  beta2 0.9995 at twice the learning rate
-Each arm has its own folder with the main run's validation caches copied in and its own copy of
-versions.json, so it can never freeze a version. The main checkpoint is only read. At the end all three
-final checkpoints are scored on the same frozen validation batches, written to beta2_result.txt.
-
-A finished arm is skipped and one that died resumes from its last save.
-    python chess/arms_beta2.py            env ARM_STEPS=100000, ARM_EVAL_BATCHES=120
-"""
 import json
 import os
 import shutil
@@ -64,10 +51,6 @@ def save_status(st):
 
 
 def write_cap():
-    """Record every shard and its row count when the first arm starts, passed to every arm as SHARD_CAP.
-
-    The corpus keeps growing while arms run, and a new or longer shard would change every draw. An
-    existing file is kept, so a resumed run reads the corpus its first arm read."""
     if os.path.exists(CAP):
         return
     import glob
@@ -102,7 +85,7 @@ def run_arm(name, extra, st):
                DATA_SEED=str(SEED), PLAYING_FILE=os.path.join(CK, "playing.flag"),
                PYTHONUNBUFFERED="1", **extra)
     if os.path.exists(CAP):
-        env["SHARD_CAP"] = CAP             # the corpus as the first arm found it, see write_cap
+        env["SHARD_CAP"] = CAP
     say(f"arm {name}: {extra}, to iteration {st['iters']:,}")
     with open(os.path.join(d, f"train_{tag}.log"), "a", encoding="utf-8") as fh:
         rc = subprocess.call([sys.executable, os.path.join(HERE, "train_av.py")], cwd=HERE, env=env,
@@ -112,7 +95,6 @@ def run_arm(name, extra, st):
 
 
 def common_eval(st):
-    """All three final checkpoints on the same frozen validation batches."""
     env = main_env()
     os.environ.update(env)
     os.environ.update(TAG="armeval", CKPT_DIR=os.path.join(ROOT, "_eval"), VERSION_DIR=os.path.join(ROOT, "_eval"))
@@ -179,8 +161,7 @@ def main():
             raise SystemExit(f"a trainer is still running (pid {trainers()}); stop it after a save first")
         import torch
         ck = torch.load(os.path.join(CK, "ckpt_mayfly_last.pt"), map_location="cpu", weights_only=False)
-        # end on a validation step, since train_av only saves at a multiple of VAL_EVERY or SAVE_EVERY
-        # and the last steps of an arm would otherwise be trained and never saved
+        # end on a validation step, train_av only saves at a multiple of VAL_EVERY or SAVE_EVERY
         ve = int(main_env().get("VAL_EVERY", 10000))
         st = {"start": int(ck["iter"]), "iters": -(-(int(ck["iter"]) + STEPS) // ve) * ve, "done": []}
         del ck

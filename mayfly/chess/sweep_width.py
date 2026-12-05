@@ -1,15 +1,3 @@
-"""
-sweep_width measures what hard selection costs in the tropical mixer.
-
-In the ablation, lower loss went with more blending, but those arms changed mixer amplitude as well as
-width. Here amplitude is fixed (MIX_NORM on, so the mixer always writes unit RMS into the residual) and only
-the number of squares the mixer may read changes. Selectivity is calibrated on real scores and then frozen.
-A flat loss across widths means selection is free, a loss that rises as width falls gives its price, and a
-loss that falls means selection helps.
-
-  python chess/sweep_width.py [ITERS]
-  env: SEEDS=0,1   WIDTHS=1.5,3,6,12,24,48
-"""
 import os, sys, json, time, subprocess
 import statistics as stat
 

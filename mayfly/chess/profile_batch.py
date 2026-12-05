@@ -1,13 +1,3 @@
-r"""How many leaves a search batch should hold on this GPU, and where a batch's time goes.
-
-  python profile_batch.py            env VERSION (mayfly_v4.pt), VISITS (1600), BATCHES (16,24,32,48,64)
-
-For each batch size the version's sealed search runs the same positions at a fixed visit count. The
-table shows visits a second, the share of the search inside the network call (the rest is selection,
-expansion and backup on the CPU, while the GPU waits), and the moves chosen, so a batch size that
-changes moves is visible. On a shared GPU the absolute numbers vary, the comparison between sizes is
-what matters.
-"""
 import os
 import sys
 import time

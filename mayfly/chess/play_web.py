@@ -1,19 +1,3 @@
-"""
-Play the models on a board in your browser.
-
-Runs a small local server, and the model runs on your GPU. Click a piece and its legal moves light
-up, click one to play it, or drag.
-
-  python chess/play_web.py            then open http://localhost:8000
-  env: VERSION=mayfly_v1.pt   which frozen version to play, or a checkpoint filename
-       PASS=               a shared passphrase, required once the board is public
-       BIND=0.0.0.0 PONDER=1 TTT=1 OPEN=1
-  python chess/play_web.py 8080       different port
-  env: VISITS=400   tree search per move, 0 plays the bare network
-
-Every frozen version is available from a menu, each player has their own game, tree and opponent
-adapter, and the page shows what the models want in every position.
-"""
 import os, sys, json, time, secrets, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import chess, chess.pgn
@@ -26,12 +10,6 @@ import paths
 
 
 def game_over(board):
-    """Whether the game is over under the rules the harnesses and online boards use.
-
-    Checkmate, stalemate, insufficient material, and automatic draws at threefold repetition and at
-    fifty moves without a capture or pawn move, as the tree's tablebase reading assumes.
-    is_repetition(3) is the position occurring for the third time, not a move that could make it so,
-    which python-chess's claim_draw would also count."""
     return board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves()
 
 
@@ -42,37 +20,28 @@ def game_result(board):
 from ttt import OpponentModel
 
 E = os.environ.get
-# Only if it looks like a port. This runs at import time, and other tools import play_web for
-# load_version with arguments of their own.
+# only if it looks like a port. this runs at import and
+# other tools import play_web with arguments of their own
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8000
-# A cache of loaded weights for every frozen version. Which version a player faces is chosen per
-# session.
 MODELS = {}
 MODELS_LOCK = threading.Lock()
 LOADING = {}                 # one lock per version being loaded, so it loads once (model_for)
 CATALOGUE = []            # [{key, file, label}], newest version first, filled at startup
 DEFAULT_VERSION = ""
-# The alpha-beta shortlist search, kept as a diagnostic but no longer reachable from the page.
+# alpha-beta shortlist search, kept as a diagnostic but no longer reachable from the page
 search_depth = 0
-# The tree is on, since a policy head alone misses simple mates the tree finds. VISITS=0 plays the
-# bare network.
+# a policy head alone misses simple mates the tree finds. VISITS=0 plays the bare net
 VISITS = int(E("VISITS", 400))
-# Pondering. The tree survives between moves, so a search started after the engine moves keeps
-# working on the position the player is looking at.
 PONDER = E("PONDER", "1") == "1"
 PONDER_CAP = int(E("PONDER_CAP", 20000))
-# Where finished games are saved. Their positions can be queued for labelling (LABEL_QUEUE), which
-# gives training data from positions humans steer games into, which self-play never reaches.
+# positions humans steer games into are ones self-play never reaches
 GAMES_DIR = E("GAMES", paths.under("games"))
-# The player's name is stored against the browser cookie (player_names.json), so it survives
-# server restarts.
-# The modules this process imported, with their mtimes, recorded at startup. Editing a file on disk
-# does not change a running server, so the board can report which of its sources are stale.
+# editing a file on disk doesnt change a running server,
+# so the board can report which of its sources are stale
 SOURCE_MTIMES = {}
 
 
 def record_sources():
-    """The mtime of every module in this directory that is already imported."""
     for m in list(sys.modules.values()):
         f = getattr(m, "__file__", "") or ""
         f = os.path.abspath(f)
@@ -84,11 +53,6 @@ def record_sources():
 
 
 def stale_sources():
-    """Files that have changed on disk since this process imported them.
-
-    A second of slack, because copy tools round timestamps and a file copied unchanged should not
-    read as an edit.
-    """
     out = []
     for f, t in SOURCE_MTIMES.items():
         try:
@@ -114,7 +78,6 @@ def load_names():
 
 
 def remember_name(sid, name):
-    """Write through immediately, so a name is never lost to a crash."""
     with NAMES_LOCK:
         if not name:
             NAMES.pop(sid, None)
@@ -128,26 +91,20 @@ def remember_name(sid, name):
         except Exception as e:
             print(f"  could not save names: {type(e).__name__}: {e}", flush=True)
 LABEL_QUEUE = E("LABEL_QUEUE", paths.under("selfplay", "positions.txt"))
-# Give the GPU back when nobody is playing. After this many idle minutes the board drops every tree,
-# moves the network to system memory and empties the CUDA cache. The next request wakes it in about
-# a second.
+# give the gpu back when nobody is playing. the next request wakes it in about a second
 IDLE_MINUTES = float(E("IDLE_MINUTES", 60))
 LAST_ACTIVE = time.time()
-# touched on every real request, watched by the trainer, which yields while it is fresh
 PLAYING_FILE = E("PLAYING_FILE", os.path.join(E("CKPT_DIR", paths.under("ckpt")), "playing.flag"))
 SLEEPING = False
 WAKE_LOCK = threading.Lock()
-# Test-time training. A small adapter on the policy head learns the player's moves during play, and
-# the tree consults it only at nodes where the player is to move. It is not reset between games, so
-# a plan repeated across games is learned. TTT=0 turns it off.
+# a small adapter on the policy head learns the players moves during play.
+# not reset between games, so a plan repeated across games is learned
 TTT = E("TTT", "1") == "1"
-# How many people can have a game going at once, and how long an abandoned one is kept. Each costs
-# a tree and a cache.
+# each costs a tree and a cache
 MAX_SESSIONS = int(E("MAX_SESSIONS", 8))
 SESSION_TTL = float(E("SESSION_TTL", 6 * 3600))
 CACHE = int(E("CACHE", 8000))
-# Forgiven on every human move, since the request's trip to the server is not thinking time. The
-# engine gets none, its clock is read on the machine it runs on.
+# forgiven on every human move, the requests trip to the server is not thinking time
 LAG = float(E("LAG", 0.2))
 
 
@@ -463,12 +420,6 @@ api('state');
 
 
 class Session:
-    """One person's game, with their board, their tree and their opponent model.
-
-    The network is shared, since reading it from several threads is safe. Everything else that makes
-    up a game belongs to the session. The browser cookie is the whole identity, with no accounts.
-    """
-
     def __init__(self, version=None):
         self.version = version or DEFAULT_VERSION
         self.model = model_for(self.version)[0]
@@ -476,17 +427,14 @@ class Session:
         self.board = chess.Board()
         self.lock = threading.Lock()
         self.human_white = True
-        # Its own varied openings by default. 1.0 is visit-proportional, so the opening is drawn
-        # from the tree's own opinion with no book and no move rated worse than its top choice.
-        # Measurements run at 0, where it plays its top move.
+        # its own varied openings by default. measurements run at 0, where it plays its top move
         self.temperature = 1.0
         self.record = []               # (ply, what the engine saw), written into the saved PGN
         self.visits = VISITS
         self.seen = time.time()
         dev = str(next(model.parameters()).device)
-        # A small evaluation cache, not the engine's 400,000. Each entry is a legal-move slice, so
-        # this is a lookback depth rather than a memory limit, about twenty moves per person.
-        # A version plays with its own sealed search.
+        # a small evaluation cache, not the engines 400,000.
+        # about twenty moves of lookback per person
         self.tree = MCTS(model, dev, batch=48, cache_size=CACHE).apply(
             pinned_search(self.version + ".pt"))
         self.om = OpponentModel(model, dev, head=_om_head(self.version + ".pt"),
@@ -494,37 +442,24 @@ class Session:
         self.tree.opponent = self.om
         self.tree.opp_colour = chess.WHITE
         self.ponder_thread = None
-        # What the tree concluded, as opposed to the bare network's opinion the bar shows.
         self.last_search = None
-        # who is playing, so saved games can be told apart
         self.name = ""
-        # this session's cookie, set by session_for at creation, so the name handler can file it
         self.sid = ""
         self.logged = False
-        # A serious game and the player's rating. Only ticked games count toward a human-scale
-        # rating, since casual games flatter the engine. Both stay set across games in the session.
+        # only ticked games count toward a human scale rating, casual games flatter the engine
         self.serious = False
         self.elo = None
-        # A real clock for both sides, or None for a fixed visit count. since is when the side to
-        # move's clock started running, and every path that changes the turn goes through tick
-        # first, so time is taken off exactly once.
-        # "sealed" plays the version's own time settings (off for v1 to v3, on from v4), and "on" or
-        # "off" is an explicit override for v3 onwards, shown on the page.
+        # since is when the side to moves clock started. every path that changes
+        # the turn goes through tick first, so time comes off exactly once
         self.adaptive_time = "sealed"
-        # The opening book belongs to the board, not the version. It is sealed off in every version
-        # and off here by default, so the model chooses its own openings. Shown as a checkbox.
+        # the opening book belongs to the board, not the version
         self.use_book = False
         self.tc = None                       # (base seconds, increment)
         self.clock = {chess.WHITE: 0.0, chess.BLACK: 0.0}
         self.since = None
         self.flagged = None                  # the colour that ran out, or None
 
-    # ---------------------------------------------------------------- the clock
     def tick(self, lag=0.0):
-        """Take the time the side to move has used off their clock.
-
-        Idempotent between moves, since since is cleared. lag is forgiven, as on online boards,
-        because the trip to the server is not the player's thinking time."""
         if not self.tc or self.since is None or self.flagged is not None:
             return
         turn = self.board.turn
@@ -535,8 +470,7 @@ class Session:
             self.flagged = turn
 
     def start_clock(self):
-        # The clock starts on the first move, as on other boards, so whoever moves first does it
-        # for free.
+        # the clock starts on the first move, like on other boards
         if (self.tc and self.flagged is None and self.board.move_stack
                 and not game_over(self.board)):
             self.since = time.monotonic()
@@ -546,9 +480,6 @@ class Session:
             self.clock[colour] += self.tc[1]
 
     def set_tc(self, spec):
-        """"180+2" starts a 3+2 game, "" goes back to a fixed visit count.
-
-        Either way the game restarts."""
         spec = str(spec or "").strip()
         tc = None
         if spec:
@@ -565,22 +496,13 @@ class Session:
         return True
 
     def apply_options(self):
-        """Put the board's own settings on the tree before a move.
-
-        These are the book, opening variety and adaptive time. With a search running, the
-        temperature sets how varied the engine's own opening choices are."""
         self.tree.book = bool(self.use_book)
         self.tree.open_temp = float(self.temperature) if self.visits > 0 else 0.0
         self.apply_adaptive()
 
     def apply_adaptive(self):
-        """Put the adaptive-time settings on the tree for this move.
-
-        "sealed" uses whatever the version was frozen with. An override only applies from v3
-        onwards, since v1 and v2 anchor the ladder and keep exactly their released search. It is
-        re-applied every move because switching version rebuilds the tree from the sealed block."""
         if self.adaptive_time == "sealed":
-            # Re-apply the seal, since an earlier "on" or "off" override may still be on the tree.
+            # reapply the seal, an earlier on or off override may still be on the tree
             try:
                 p = pinned_search(self.version + ".pt")
                 self.tree.apply({k: p[k] for k in ("tm_extend", "tm_stop", "tm_parity", "tm_deep",
@@ -597,15 +519,10 @@ class Session:
         on = self.adaptive_time == "on"
         self.tree.tm_extend = on
         self.tree.tm_stop = on
-        # The long think rides on the same switch. With it on, the engine also sees the opponent's
-        # clock and may spend its lead, down to level, on a position that will not resolve. Off, it
-        # never looks at the other clock, as v1 to v3 were released.
         self.tree.tm_parity = 1.0 if on else 0.0
-        # and the opening ramp
         self.tree.tm_open_spend = 0.4 if on else 1.0
 
     def left(self, colour):
-        """What that clock reads right now, counting the move in progress."""
         t = self.clock.get(colour, 0.0)
         if self.tc and self.since is not None and self.board.turn == colour                 and self.flagged is None:
             t -= time.monotonic() - self.since
@@ -615,17 +532,10 @@ class Session:
         return self.flagged is not None or game_over(self.board)
 
     def set_version(self, key):
-        """Swap which frozen version this player is facing.
-
-        The tree, the eval cache and the adapter all belong to the old weights, so none carries
-        over. The board and the move list survive, so a game in progress carries on against the new
-        engine.
-        """
         if key == self.version or not any(c["key"] == key for c in CATALOGUE):
             return False
         self.stop_pondering()
-        # Loaded before anything changes, so a failed load leaves the session on the old engine
-        # under the old name.
+        # loaded before anything changes, so a failed load leaves the session on the old engine
         model = model_for(key)[0]
         self.version = key
         self.model = model
@@ -639,16 +549,11 @@ class Session:
         self.last_search = None
         return True
 
-    # ---------------------------------------------------------------- the search
     def stop_pondering(self):
-        """Called before anything touches the board, because the ponder thread is mutating the
-        tree."""
         self.tree.stop()
         if self.ponder_thread is not None:
             self.ponder_thread.join(timeout=10)
             if self.ponder_thread.is_alive():
-                # A ponder that has not stopped still owns the tree, and the next search clears the
-                # abort flag, so wait for it, as uci.py does.
                 print("  ponder slow to stop, still waiting", flush=True)
                 self.ponder_thread.join()
             self.ponder_thread = None
@@ -659,28 +564,23 @@ class Session:
         self.tree.opponent = self.om
         self.tree.opp_colour = chess.WHITE if self.human_white else chess.BLACK
         snap = self.board.copy()
-        # Cleared here, in the thread that owns the decision, not inside ponder(), where it could
-        # undo a stop() that arrived while the thread was being scheduled.
+        # cleared here, in the thread that owns the decision,
+        # not inside ponder() where it could undo a stop()
         self.tree.abort.clear()
-        # Capped, so idle browsers do not hold the GPU at full load indefinitely.
+        # capped, so idle browsers dont hold the gpu at full load
         self.ponder_thread = threading.Thread(target=self.tree.ponder, args=(snap, PONDER_CAP),
                                               daemon=True)
         self.ponder_thread.start()
 
     def engine_reply(self):
-        """Let the engine move if it is its turn. Loops so a colour swap is handled too."""
         while not self.over() and \
                 self.board.turn != (chess.WHITE if self.human_white else chess.BLACK):
             model = self.model
             self.tree.opponent = self.om
             self.tree.opp_colour = chess.WHITE if self.human_white else chess.BLACK
-            # the visit count comes from the page's dropdown
             self.apply_options()
             info = None
             if self.tc:
-                # Its own clock. The allocator gets what is left, the increment and the ply. The
-                # search may stretch that when the top two moves are close, and timectl already
-                # leaves room for the stretch.
                 me = self.board.turn
                 ply = len(self.board.move_stack)
                 budget = timectl.allocate(self.left(me), self.tc[1], ply,
@@ -688,17 +588,13 @@ class Session:
                                           parity=getattr(self.tree, "tm_parity", 0.0),
                                           open_spend=getattr(self.tree, "tm_open_spend", 1.0),
                                           open_plies=getattr(self.tree, "tm_open_plies", 16))
-                # How long it may think if the position will not resolve, paid for out of its lead
-                # on the clock. The ceiling knows both clocks, and the search still stops once the
-                # top two moves separate.
                 hard = (timectl.ceiling(self.left(me), self.left(not me), self.tc[1], ply,
                                         parity=getattr(self.tree, "tm_parity", 0.0),
                                         deep=getattr(self.tree, "tm_deep", 0.5))
                         if getattr(self.tree, "tm_parity", 0.0) > 0 else None)
                 before = self.board.copy()
                 if budget < 0.12:
-                    # No time for a tree, so the bare network answers, reading castling where the
-                    # seal's castle_prior says.
+                    # no time for a tree, so the bare net answers
                     seal = pinned_search(self.version + ".pt")
                     mv = policy_move(self.model, self.board,
                                      str(next(self.model.parameters()).device),
@@ -736,12 +632,10 @@ class Session:
                     import torch
                     w = torch.tensor([p for _, p in moves]) ** (1.0 / self.temperature)
                     mv = moves[int(torch.multinomial(w / w.sum(), 1))][0]
-            # What it saw, kept with the game, so a surprising move can be explained afterwards
-            # even when it cannot be reproduced from a clean tree.
+            # what it saw, kept with the game, so a surprising move can be explained afterwards
             try:
                 if info:
                     top = ", ".join(f"{u} {n}" for u, n, _q in (info.get("top") or [])[:4])
-                    # the one-based ply number of the move about to be made, as log_game counts
                     self.record.append((len(self.board.move_stack) + 1,
                                         f"{int(info.get('visits', 0))}v "
                                         f"q{float(info.get('q', 0.0)):+.2f}"
@@ -753,8 +647,6 @@ class Session:
             self.board.push(mv)
 
     def _searched(self, before, mv, info):
-        """What the tree found, in a readable form, how hard it looked, what it thought and the
-        line it expects. q is from the point of view of the side that just moved."""
         q = float(info.get("q", 0.0))
         wp = (q + 1.0) / 2.0
         white_wp = wp if before.turn == chess.WHITE else 1.0 - wp
@@ -770,7 +662,7 @@ class Session:
             tmp.push(m)
         spent = ""
         if info.get("proof"):
-            spent = info["proof"]                      # "opening book", "mate in one", ...
+            spent = info["proof"]
         elif info.get("budget"):
             ceil = info.get("ceiling") or 0.0
             spent = (f"{info['budget']:.2f}s allocated"
@@ -783,9 +675,7 @@ class Session:
                 "move": before.san(mv) if mv in before.legal_moves else mv.uci(),
                 "pv": " ".join(pv)}
 
-    # ---------------------------------------------------------------- the page
     def snapshot(self):
-        """Everything the page needs to draw itself and everything you need to judge the model."""
         board = self.board
         legal = {}
         for m in board.legal_moves:
@@ -801,8 +691,7 @@ class Session:
             think_out.append({"name": name, "who": who, "wp": wp, "cp": cp_of(wp),
                               "moves": [{"san": board.san(m), "p": p} for m, p in moves]})
 
-        # The bar is always from White's point of view. At game over there are no legal moves and
-        # think() returns a 0.5 placeholder, so the result is shown instead.
+        # the bar is always from whites point of view
         wp_stm = think_out[0]["wp"] if think_out and not game_over(board) else None
         if wp_stm is None:
             white_wp = 1.0 if game_result(board) == "1-0" else 0.0 if game_result(board) == "0-1" else 0.5
@@ -838,7 +727,7 @@ class Session:
             evaltext = (f"{cp_of(white_wp):+.0f}cp for White, judged by "
                         f"{model_for(self.version)[1]}")
 
-        # From the game's own root, not the standard start, since a game can start from a FEN.
+        # from the games own root, a game can start from a FEN
         tmp, rows = board.root(), []
         for i, m in enumerate(board.move_stack):
             san = tmp.san(m); tmp.push(m)
@@ -858,10 +747,7 @@ class Session:
             "fen": board.fen(), "depth": self.visits,
             # a FEN carries no history, so the ply count goes in the payload
             "plies": len(board.move_stack),
-            # the tree's verdict on its own move, which is the number it actually played on
             "searched": self.last_search,
-            # how well the adapter predicted the player's move before seeing it, early in the
-            # session against late, which shows whether it is learning
             "ttt": self.om.summary() if self.om is not None else "",
             "name": self.name,
             "serious": self.serious, "elo": self.elo,
@@ -870,8 +756,6 @@ class Session:
                        if self.tc else ""),
             "clock": ({"you": self.left(chess.WHITE if self.human_white else chess.BLACK),
                        "them": self.left(chess.BLACK if self.human_white else chess.WHITE),
-                       # whether a clock is running, not just whose turn it is, since before the
-                       # first move neither runs
                        "running": self.since is not None}
                       if self.tc else None),
             "adaptive": self.adaptive_time, "book": self.use_book, "temp": self.temperature,
@@ -891,20 +775,17 @@ SESSIONS_LOCK = threading.Lock()
 
 
 def _loaded():
-    """Every model currently loaded. More than one once somebody picks a second version."""
     with MODELS_LOCK:
         return [m for m, _, _ in MODELS.values()]
 
 
 def sleep_now():
-    """Hand the GPU back. The games are kept, and their trees are rebuilt on the next move."""
     global SLEEPING
     with WAKE_LOCK:
-        # asked again under the lock, since a request that got in first cancels the sleep
+        # asked again under the lock, a request that got in first cancels the sleep
         if SLEEPING or time.time() - LAST_ACTIVE <= IDLE_MINUTES * 60:
             return
-        # The games stay, only their trees and caches go, so a player back from a break finds the
-        # game where it was.
+        # the games stay, only their trees and caches go
         with SESSIONS_LOCK:
             live = list(SESSIONS.values())
         for g in live:
@@ -922,19 +803,16 @@ def sleep_now():
 
 
 def wake():
-    """Called by any real request. The health check deliberately does not call this."""
     global SLEEPING, LAST_ACTIVE
     LAST_ACTIVE = time.time()
-    # Tell the trainer somebody is playing. On a shared GPU the board's work queues behind the
-    # trainer's, so the trainer watches this file's mtime and pauses briefly between steps while it
-    # is fresh. A file, so it survives either process restarting.
+    # a file, so it survives either process restarting
     try:
         with open(PLAYING_FILE, "w") as _fh:
             _fh.write(str(int(LAST_ACTIVE)))
     except OSError:
         pass
-    # Always under the lock, so a request that arrives while the models are moving to the CPU
-    # waits for the sleep to finish and then wakes it.
+    # always under the lock, so a request that arrives while the models
+    # move to the cpu waits for the sleep to finish and then wakes it
     with WAKE_LOCK:
         if not SLEEPING:
             return
@@ -957,11 +835,6 @@ def idle_watch():
 
 
 def _om_head(version):
-    """The policy head this version's tree reads, as the key the network returns it under.
-
-    The adapter fits a rank-16 delta against one head's logits and the tree adds it to whatever
-    policy_head names, so it must be fitted on the head the tree uses.
-    """
     try:
         return "policy_att" if pinned_search(version).get("policy_head") == "att" else "policy"
     except Exception:
@@ -969,7 +842,6 @@ def _om_head(version):
 
 
 def log_game(sess):
-    """Keep the game under the player's name, and hand its positions to the labeller."""
     b = sess.board
     if sess.logged or len(b.move_stack) < 8:
         return
@@ -995,15 +867,12 @@ def log_game(sess):
             g.headers["TimeControl"] = f"{sess.tc[0]:g}+{sess.tc[1]:g}"
             g.headers["Termination"] = "time forfeit" if sess.flagged is not None else "normal"
         g.headers["Annotator"] = f"{sess.visits} visits"
-        # which games count, ticked on the page, with the human's rating in the standard Elo tag
         g.headers["Serious"] = "yes" if sess.serious else "no"
         g.headers["Book"] = "yes" if sess.use_book else "no"
-        # so a saved game says whether the opening was its top move or a draw from its own visits
         g.headers["Openings"] = ("its top move" if sess.temperature <= 0
                                  else f"its own, sampled at {sess.temperature:g}")
         if sess.elo:
             g.headers["WhiteElo" if sess.human_white else "BlackElo"] = str(sess.elo)
-        # the engine's own reading, ply by ply, so a surprising move is answerable later
         by_ply = dict(getattr(sess, "record", []))
         node, i = g, 0
         while node.variations:
@@ -1018,9 +887,8 @@ def log_game(sess):
     except Exception as e:
         print(f"  could not write the game: {type(e).__name__}: {e}", flush=True)
 
-    # Every position the game passed through, appended to the labelling queue in one write, so it
-    # cannot interleave mid-line with a self-play generator writing the same file. A torn line would
-    # be one unparseable FEN, which deep_label skips.
+    # appended in one write, so it cant interleave mid-line
+    # with a self-play generator writing the same file
     try:
         tmp, fens = b.root(), []
         for m in b.move_stack:
@@ -1037,12 +905,6 @@ def log_game(sess):
 
 
 def session_for(sid):
-    """The session this cookie names, made if it is new, with the stale ones cleared out first.
-
-    Every session holds a tree and a cache, so they cannot be allowed to accumulate. Anything
-    untouched for SESSION_TTL goes, and if there are still too many the longest idle one goes as
-    well. The session being asked for is never the one evicted.
-    """
     now = time.time()
     with SESSIONS_LOCK:
         dead = [k for k, s in SESSIONS.items() if now - s.seen > SESSION_TTL and k != sid]
@@ -1051,8 +913,8 @@ def session_for(sid):
             if not idle:
                 break
             dead.append(idle[0][1])
-        # Taken out of the registry here and shut down below, outside the lock, since close() can
-        # wait up to ten seconds on a ponder thread and would stall every other player.
+        # shut down below, outside the lock. close() can wait up to ten
+        # seconds on a ponder thread and would stall every other player
         gone = [SESSIONS.pop(k) for k in dead]
         s = SESSIONS.get(sid)
         if s is None:
@@ -1062,7 +924,6 @@ def session_for(sid):
             print(f"  a new player, {len(SESSIONS)} on the board", flush=True)
         s.seen = now
     for g in gone:
-        # saved first, as a finished game is
         try:
             log_game(g)
         except Exception as e:
@@ -1071,8 +932,7 @@ def session_for(sid):
     return s
 
 
-# A shared passphrase, off by default, for a board with a public address. Not real security, just
-# one secret checked on every request. Serve it over HTTPS if it is public.
+# a shared passphrase, off by default. not real security, just one secret checked on every request
 PASS = os.environ.get("PASS", "")
 
 
@@ -1101,19 +961,14 @@ p.addEventListener('keydown',e=>{if(e.key==='Enter')go()})</script>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    # HTTP/1.1 with keep alive, so clients do not reopen a socket for every poll. Content-Length is
-    # set on every reply below, which makes that safe.
+    # keep alive, so clients dont reopen a socket for every poll.
+    # Content-Length is set on every reply, which makes that safe
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
         pass
 
     def _sid(self):
-        """This browser's session id, from its cookie, made now if it has not been here before.
-
-        Returns (id, is_new). Anything that does not look like an issued id is treated as absent
-        rather than trusted, since it comes from the client and indexes a dictionary.
-        """
         cookie = self.headers.get("Cookie") or ""
         for part in cookie.split(";"):
             part = part.strip()
@@ -1138,9 +993,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not authorised(self):
             return self._deny()
-        # No wake() here. This serves a static page, and monitors, link previews and crawlers
-        # should not take the GPU back. A real visitor wakes it a moment later, since the page's
-        # first act is api('state'), a POST.
+        # no wake() here. monitors, link previews and crawlers should not take the gpu back
         sid, fresh = self._sid()
         self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"), sid, fresh)
 
@@ -1149,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny()
         sid, fresh = self._sid()
         what = self.path.rsplit("/", 1)[-1]
-        # The health check must not count as somebody playing, or the board would never go idle.
+        # the health check must not count as somebody playing, or the board would never go idle
         if what == "health":
             body = json.dumps(self._health()).encode("utf-8")
             return self._send(200, "application/json", body)
@@ -1162,22 +1015,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(req, dict):
             req = {}
         sess = session_for(sid)
-        # One lock per session, not one for the server, so several people can play at once.
+        # one lock per session, not one for the server, so several people can play at once
         with sess.lock:
             try:
                 out = json.dumps(self._act(sess, what, req)).encode("utf-8")
             except Exception as e:
-                # A handler that raises would close the socket with no reply, so report the error.
+                # a handler that raises would close the socket with no reply, so report the error
                 print(f"  {what} failed: {type(e).__name__}: {e}", flush=True)
                 out = json.dumps({"error": f"{type(e).__name__}: {e}"}).encode("utf-8")
         self._send(200, "application/json", out, sid, fresh)
 
     def _health(self):
-        """Alive, and able to think unless it is asleep.
-
-        Sleeping is healthy, since the board is listening and the next real request wakes it."""
-        # status is liveness (awake or sleeping), and staleness is its own field, so existing
-        # readers of status are unaffected.
         stale = stale_sources()
         if SLEEPING:
             return {"status": "sleeping", "healthy": not stale, "stale": stale, "players": 0,
@@ -1191,7 +1039,6 @@ class Handler(BaseHTTPRequestHandler):
             return {"error": f"{type(e).__name__}: {e}"}
 
     def _act(self, sess, what, req):
-        """One action on one person's game. Returns the snapshot they should be looking at."""
         if what == "move":
             uci = str(req.get("uci", ""))
             mv = None
@@ -1204,27 +1051,26 @@ class Handler(BaseHTTPRequestHandler):
                     mv = m
                     break
             if mv is not None and sess.board.turn != (chess.WHITE if sess.human_white else chess.BLACK):
-                mv = None                 # the engine's move to make, not a move for the page
+                mv = None
             if mv is not None and sess.over():
                 mv = None                 # a finished game takes no more moves, nor teaches the adapter
             if mv is not None:
-                # The player's clock stops the instant the move arrives, before the server's own
-                # housekeeping (stopping the ponder, the adapter's update).
+                # the players clock stops the instant the move
+                # arrives, before the servers own housekeeping
                 sess.tick(lag=LAG)
                 if sess.flagged is None:
                     sess.add_increment(sess.board.turn)
-                # The ponder thread is walking the tree, so it stops before the adapter changes
-                # what the tree would think. On nobody's clock, since since is already cleared.
+                # the ponder thread is walking the tree, so it stops
+                # before the adapter changes what the tree would think
                 sess.stop_pondering()
                 if sess.om is not None:
-                    # the position before the move and the move they chose, a labelled example
                     sess.om.observe(sess.board, mv)
                     sess.tree.cache.clear()     # cached priors predate what it just learned
                 if sess.flagged is not None:
-                    log_game(sess)              # saved now, as it stands
+                    log_game(sess)
                     return sess.snapshot()      # they ran out before the move landed
                 sess.board.push(mv)
-                sess.start_clock()           # and the engine's starts
+                sess.start_clock()
                 sess.engine_reply()
                 if sess.over():
                     log_game(sess)
@@ -1245,22 +1091,20 @@ class Handler(BaseHTTPRequestHandler):
             sess.start_pondering()
         elif what == "undo":
             if sess.flagged is not None:
-                return sess.snapshot()      # a game lost on time is over, start a new one or paste a position
+                return sess.snapshot()
             sess.stop_pondering()
             sess.tree.reset()
             sess.last_search = None
-            # Back to the human's turn, taking back the engine's reply and the human's move, or only
-            # the engine's first move when the human plays Black and has not moved yet.
             human = chess.WHITE if sess.human_white else chess.BLACK
             human_moves = 0
             while sess.board.move_stack:
                 sess.board.pop()
                 if sess.board.turn == human:
-                    human_moves += 1         # that was the human's move
+                    human_moves += 1
                     break
             if sess.om is not None:
                 for _ in range(human_moves):
-                    sess.om.forget_last()    # exactly the human moves taken back
+                    sess.om.forget_last()
             # engine readings for plies that no longer exist leave the record
             sess.record = [r for r in sess.record if r[0] <= len(sess.board.move_stack)]
             if sess.logged and not sess.over():
@@ -1275,7 +1119,6 @@ class Handler(BaseHTTPRequestHandler):
             sess.engine_reply()
             sess.start_pondering()
         elif what == "fen":
-            # Paste a position in, for example to show the engine where it went wrong.
             try:
                 b = chess.Board(str(req.get("fen", "")))
             except Exception:
@@ -1283,16 +1126,16 @@ class Handler(BaseHTTPRequestHandler):
             if not b.is_valid():
                 return sess.snapshot()
             sess.stop_pondering()
-            log_game(sess)                  # the game being replaced is still worth keeping
+            log_game(sess)
             sess.logged = False
-            sess.record = []                # its readings belong to the old game
-            sess.flagged = None             # a flag belongs to the old game too
+            sess.record = []
+            sess.flagged = None
             sess.last_search = None
             sess.board = b
             sess.tree.reset()
             sess.human_white = (b.turn == chess.WHITE)   # whoever is to move is you
             if sess.tc:
-                sess.set_tc(f"{sess.tc[0]:g}+{sess.tc[1]:g}")   # fresh clocks for the new position
+                sess.set_tc(f"{sess.tc[0]:g}+{sess.tc[1]:g}")
                 sess.start_clock()
             sess.start_pondering()
         elif what == "name":
@@ -1308,7 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
             was = sess.tc
             if sess.set_tc(req.get("v", "")):
                 new, sess.tc = sess.tc, was  # saved under the control it was played at
-                log_game(sess)               # the game being abandoned is still worth keeping
+                log_game(sess)
                 sess.tc = new
                 sess.logged = False
                 sess.last_search = None
@@ -1329,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
         elif what == "temp":
             sess.temperature = max(0.0, min(5.0, float(req.get("t", 0))))
         elif what == "opponent":
-            # If it is the engine's turn when the swap lands, the new engine makes the move.
+            # if its the engines turn when the swap lands, the new engine makes the move
             if sess.set_version(str(req.get("which", ""))):
                 sess.engine_reply()
         elif what == "depth":
@@ -1340,11 +1183,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def version_catalogue():
-    """Every frozen version on disk, newest first, read from versions.json.
-
-    Read rather than hard-coded, so a newly frozen version appears on the menu. A version whose
-    .pt has been moved or deleted is skipped rather than offered.
-    """
     vdir = E("VERSION_DIR", paths.under("versions"))
     try:
         with open(os.path.join(vdir, "versions.json"), encoding="utf-8-sig") as fh:
@@ -1352,7 +1190,7 @@ def version_catalogue():
     except Exception:
         rows = []
     out = []
-    for v in sorted(rows, key=lambda r: -float(r.get("version", 0))):      # float: a point release such as 5.1
+    for v in sorted(rows, key=lambda r: -float(r.get("version", 0))):      # float, a point release such as 5.1
         f = v.get("file", "")
         if not f or not os.path.exists(os.path.join(vdir, f)):
             continue
@@ -1367,14 +1205,7 @@ def version_catalogue():
 
 
 def model_for(key):
-    """The weights for a version key, loaded on first use and then kept.
-
-    Lazy, because each version is several hundred MB of weights, and loading all of them up front
-    would take GPU memory a trainer may need. A model loaded while the board is asleep goes
-    straight to the CPU.
-    """
-    # The load happens outside MODELS_LOCK, so one player's load does not stall everyone else.
-    # A per-version lock still loads each version once.
+    # the load happens outside MODELS_LOCK, so one players load doesnt stall everyone else
     with MODELS_LOCK:
         if key in MODELS:
             return MODELS[key]
@@ -1395,7 +1226,6 @@ def model_for(key):
 
 
 def load_version(name):
-    """A frozen MayFly version, or the live best checkpoint if none is named."""
     import torch as _t
     from chess_net import ChessNet as _CN
     dev = "cuda" if _t.cuda.is_available() else "cpu"
@@ -1450,17 +1280,15 @@ if __name__ == "__main__":
 
     url = f"http://localhost:{PORT}"
     print(f"\nboard at {url}   (ctrl+c to stop)")
-    # On a machine with no desktop, opening a browser can hang, so set OPEN=0 there.
+    # on a machine with no desktop opening a browser can hang, set OPEN=0 there
     if os.environ.get("OPEN", "1") == "1":
         try:
             webbrowser.open(url)
         except Exception:
             pass
-    # Every interface by default, so the board is reachable from a phone or another machine without
-    # a tunnel. BIND=127.0.0.1 makes it local again.
+    # every interface by default, so the board is reachable from a phone without a tunnel
     host = os.environ.get("BIND", "0.0.0.0")
     srv = ThreadingHTTPServer((host, PORT), Handler)
-    # The address is printed from getsockname, not from the value asked for, so the log is true.
     if IDLE_MINUTES > 0:
         threading.Thread(target=idle_watch, daemon=True).start()
         print(f"  idles after {IDLE_MINUTES:.0f} minutes with nobody playing, and gives the GPU "
@@ -1471,6 +1299,5 @@ if __name__ == "__main__":
     try:
         srv.serve_forever()
     except BaseException as e:
-        # if the server stops, it says so and why
         print(f"server stopped: {type(e).__name__}: {e}", flush=True)
         raise

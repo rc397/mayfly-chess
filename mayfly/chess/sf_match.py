@@ -1,13 +1,3 @@
-"""
-sf_match plays two UCI engines against each other from unbalanced openings.
-
-Two strong engines from the start position draw almost every game. As in Fishtest, the openings are
-positions from the labelled corpus with an edge of about one pawn, so one side has to convert or hold.
-Each position is played twice with colours swapped to cancel the book's own bias.
-
-  python chess/sf_match.py [GAMES] [MS_PER_MOVE]
-  env: A=<path to engine A, default stockfish on PATH>  B=<path to engine B>  EDGE_LO=80  EDGE_HI=110
-"""
 import os, sys, json, glob, math, random, time, itertools
 import chess, chess.engine
 
@@ -22,7 +12,6 @@ MAX_MOVES = 160
 
 
 def book(n):
-    """Positions with about a one pawn edge, from the labelled corpus."""
     rng = random.Random(5)
     files = sorted(glob.glob(os.path.join(HERE, "rich", "*.jsonl")))
     rng.shuffle(files)

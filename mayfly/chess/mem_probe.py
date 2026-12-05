@@ -1,13 +1,3 @@
-"""Measure what one search node costs in memory, with the real model (Windows only).
-
-    python mem_probe.py [visits] [version]
-    python mem_probe.py fake [total] [step]      the same tree with random network outputs
-
-Builds a tree from a rich middlegame, where nearly every visit makes a node with thirty or more
-legal moves. Reports the process's private bytes before and after (what Windows charges against
-its commit limit), the nodes counted by walking the tree, the bound the search uses for its memory
-cap, and how long the tree takes to free. The eval cache is off for the first tree so the delta is
-the tree alone, then on for a second search so the cache's share is visible too."""
 import os, sys, time, gc, ctypes, contextlib
 from ctypes import wintypes
 
@@ -55,10 +45,6 @@ FEN = "r1bq1rk1/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N1P/PP1P1PP1/RNBQR1K1 b - - 0 9"
 
 
 def deep_bytes(node, NodeT):
-    """The Python-level bytes one node owns.
-
-    That is the node, its board and board state, its move list and moves, its key and its arrays.
-    Other nodes and shared immortal objects are not followed."""
     seen, stack, total = set(), [node], 0
     while stack:
         o = stack.pop()
@@ -73,11 +59,6 @@ def deep_bytes(node, NodeT):
 
 
 def fake_main(total, step):
-    """The same tree without the network, to see what a node costs at millions of them.
-
-    Random logits and values stand in for the model, so it runs on the CPU and never touches a GPU.
-    A node's memory is its board, its moves and its arrays, none of which depend on the network's
-    output."""
     import numpy as np
     import chess
     from chess_net import N_MOVES
@@ -142,7 +123,7 @@ def main():
         model, label, _ = load_version(version)
     dev = str(next(model.parameters()).device)
     board = chess.Board(FEN)
-    t = MCTS(model, dev, batch=48, cache_size=0)              # the defaults, which are v4's
+    t = MCTS(model, dev, batch=48, cache_size=0)
     t.book = False                                            # a book move makes no tree
     t.search(board, visits=2000, reuse=False)                 # CUDA, autocast, allocator warm
     t.root = None
@@ -186,7 +167,6 @@ def main():
     p3 = private_bytes()
     print(f"free: {freed:.2f}s ({1e6 * freed / n2:.2f} us/node); process still holds "
           f"{(p3 - p0) / 1e6:.0f} of {(p2 - p0) / 1e6:.0f} MB for reuse", flush=True)
-    # the eval cache, with entries sampled from a short search with it on
     c = MCTS(model, dev, batch=48, cache_size=200_000)
     c.book = False
     c.search(board, visits=20_000, reuse=False)
