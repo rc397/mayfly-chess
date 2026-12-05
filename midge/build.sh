@@ -1,22 +1,14 @@
 #!/bin/sh
-# build.sh: builds Midge with plain g++ or clang++ on Linux, and on Windows under MSYS2 (17 Nov 2026).
-# Run it from the engine folder (the one that holds src/).
-#   ./build.sh                       for any x86-64 CPU with AVX2 and BMI2 (x86-64-v3), 256 wide
-#   H=512 ./build.sh                 the 512-wide net
-#   H=256 KB=4 ./build.sh            the king-bucket net
-#   ARCH=native ./build.sh           tuned to the machine it is built on (not for a release that moves machines)
-#   ARCH=x86-64 ./build.sh           no AVX2: the plain C++ path of the network (slower)
-#   CXX=clang++ ./build.sh           another compiler
-#   VERSION=0.2 ./build.sh           the version shown in "id name" (default: dev)
-#   DEV=1 ./build.sh                 a test build: the search test switches are listed as UCI options
-#   STATIC=0 ./build.sh              Linux only: link libc from the system instead of into the file
-#   OUT=name ./build.sh              the output file name inside build/ (default: midge)
-#   NET=../nets/midge_v5h512.bin ./build.sh     that net is BUILT INTO the binary (it needs no net file), unless
-#                                               EMBED=0; it is also copied to build/midge_net.bin, which the engine
-#                                               loads by itself at start (the net must match H and KB)
-# Output: build/midge (build/midge.exe on Windows) and build/perft.
-# Tested: Windows (MSYS2 g++ 14.2) and Linux (Ubuntu 24.04, g++ 13.3). After a build, "build/midge bench 12"
-# must print the node count the notes give for that net.
+# run from the engine folder, the one with src/
+#   ./build.sh                  any x86-64 cpu with AVX2 and BMI2, 256 wide
+#   H=512 ./build.sh            the 512 wide net
+#   H=256 KB=4 ./build.sh       king bucket net
+#   ARCH=native ./build.sh      tuned to this machine, dont ship that one
+#   ARCH=x86-64 ./build.sh      no AVX2, slower plain c++ path
+#   VERSION=0.2 ./build.sh      shown in id name, dev if not set
+#   DEV=1 ./build.sh            test build, the search switches show up as UCI options
+#   STATIC=0 ./build.sh         linux only, link libc from the system
+#   NET=some_net.bin ./build.sh that net goes into the binary unless EMBED=0, has to match H and KB
 set -e
 CXX=${CXX:-g++}
 ARCH=${ARCH:-x86-64-v3}
@@ -31,7 +23,7 @@ if [ "$DEV" = "1" ]; then FLAGS="$FLAGS -DMIDGE_DEV"; fi
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) FLAGS="$FLAGS -static"; EXE=.exe ;;       # one file, no MSYS DLLs needed
   *) if [ "$STATIC" = "0" ]; then FLAGS="$FLAGS -static-libstdc++ -static-libgcc"; else FLAGS="$FLAGS -static"; fi
-     EXE= ;;                                                      # Linux: one file that needs nothing installed
+     EXE= ;;
 esac
 mkdir -p build
 echo "$CXX $FLAGS"

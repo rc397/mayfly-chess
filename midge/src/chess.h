@@ -1,5 +1,4 @@
-// chess.h: board, attack tables and legal move generation for Midge (MayFly's alpha-beta second brain).
-// Written from scratch, 17 Nov 2026. Squares: a1 = 0 ... h8 = 63. Piece = colour * 6 + type, 12 = empty.
+// a1 = 0, h8 = 63. piece = colour * 6 + type, 12 is empty
 #pragma once
 #include <bit>
 #include <cstdint>
@@ -15,7 +14,7 @@ enum { WHITE = 0, BLACK = 1 };
 enum { PAWN = 0, KNIGHT, BISHOP, ROOK, QUEEN, KING };
 const int NO_PIECE = 12;
 const Move NO_MOVE = 0;
-// move = from | to << 6 | flag << 12; promotion piece = KNIGHT + (flag & 3)
+// move = from | to << 6 | flag << 12, promo piece is KNIGHT + (flag & 3)
 enum { F_QUIET = 0, F_DOUBLE = 1, F_KCASTLE = 2, F_QCASTLE = 3, F_CAPTURE = 4, F_EP = 5, F_PROMO = 8, F_PCAPTURE = 12 };
 
 inline int mfrom(Move m) { return m & 63; }
@@ -34,7 +33,6 @@ inline int popcnt(U64 b) { return std::popcount(b); }
 inline int pop_lsb(U64 &b) { int s = lsb(b); b &= b - 1; return s; }
 inline U64 sqbb(int s) { return 1ULL << s; }
 
-// ---------------- attack tables ----------------
 inline U64 KnightAtt[64], KingAtt[64], PawnAtt[2][64], Between[64][64], LineBB[64][64];
 struct Magic { U64 mask, magic; U64 *att; int shift; };
 inline Magic RookM[64], BishopM[64];
@@ -51,7 +49,7 @@ inline U64 rnd() { rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27; return 
 inline bool on(int f, int r) { return f >= 0 && f < 8 && r >= 0 && r < 8; }
 const int RD[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 const int BD[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-// ray walk: attacks with blockers, or the relevant-occupancy mask (edges left out)
+// ray walk. with mask set it gives the relevant occupancy, edges left out
 inline U64 slide(int sq, U64 occ, const int d[4][2], bool mask) {
   U64 a = 0;
   for (int k = 0; k < 4; k++) {
@@ -65,7 +63,7 @@ inline U64 slide(int sq, U64 occ, const int d[4][2], bool mask) {
   }
   return a;
 }
-// our own magic search: random sparse numbers until every occupancy subset maps without a bad collision
+// random sparse numbers until every occupancy subset maps with no bad collision
 inline void find_magic(int sq, const int d[4][2], Magic &m, U64 *table) {
   static U64 occ[4096], ref[4096];
   static int used[4096], epoch = 0;
@@ -105,7 +103,6 @@ inline void init() {
     find_magic(s, RD, RookM[s], rt); rt += 1ULL << (64 - RookM[s].shift);
     find_magic(s, BD, BishopM[s], bt); bt += 1ULL << (64 - BishopM[s].shift);
   }
-  // between and line masks
   for (int a = 0; a < 64; a++)
     for (int b = 0; b < 64; b++) {
       Between[a][b] = LineBB[a][b] = 0;
@@ -128,17 +125,16 @@ inline void init() {
 }
 }  // namespace tables
 
-// ---------------- position ----------------
 const int MAXSP = 4096;           // moves since the position was set (game plus search)
 struct Undo { int captured, castle, ep, rule50; U64 key; Move move; };
-struct Dirty { int n; int pc[3], from[3], to[3]; };  // piece changes of one move, for the network; -1 = none
+struct Dirty { int n; int pc[3], from[3], to[3]; };  // piece changes of one move for the net, -1 is none
 
 struct Position {
   U64 bb[12], occ[3];
   int board[64];
   int side, castle, ep, rule50, sp;
-  U64 key, pkey;   // pkey: pawns only
-  U64 npkey[2] = {0, 0};   // each colour's pieces other than pawns, the king too (for the static-score corrections)
+  U64 key, pkey;   // pkey is pawns only
+  U64 npkey[2] = {0, 0};   // each colours non pawn pieces, king too
   Undo st[MAXSP];
   U64 keys[MAXSP];
   Dirty dirty[MAXSP];
@@ -305,7 +301,6 @@ struct Position {
     side ^= 1;
     ep = u.ep; rule50 = u.rule50; key = u.key;
   }
-  // a repeat of an earlier position since the last irreversible move
   bool repeated() const {
     int back = rule50 < sp ? rule50 : sp;
     for (int i = 4; i <= back; i += 2)
@@ -318,14 +313,12 @@ struct Position {
   }
 };
 
-// ---------------- legal move generation ----------------
 enum { GEN_ALL = 0, GEN_NOISY = 1 };   // noisy = captures and queen promotions
 
 inline int gen_moves(const Position &p, Move *list, int mode) {
   int n = 0, us = p.side, them = us ^ 1, ks = p.king_sq(us);
   U64 own = p.occ[us], opp = p.occ[them], all = p.occ[2];
   U64 checkers = p.attackers_to(ks, all) & opp;
-  // king
   U64 ka = KingAtt[ks] & ~own;
   if (mode == GEN_NOISY) ka &= opp;
   while (ka) {
@@ -353,7 +346,6 @@ inline int gen_moves(const Position &p, Move *list, int mode) {
       if ((p.castle & 8) && !(all & (0x0EULL << 56)) && !p.attacked(59, them, all) && !p.attacked(58, them, all)) list[n++] = mk(60, 58, F_QCASTLE);
     }
   }
-  // knights, bishops, rooks, queens
   for (int t = KNIGHT; t <= QUEEN; t++) {
     U64 b = p.pieces(us, t);
     if (t == KNIGHT) b &= ~pinned;
@@ -396,7 +388,7 @@ inline int gen_moves(const Position &p, Move *list, int mode) {
     if (p.ep >= 0 && (PawnAtt[us][f] & sqbb(p.ep))) {
       int cs = p.ep - fwd;
       U64 o2 = (all ^ sqbb(f) ^ sqbb(cs)) | sqbb(p.ep);
-      // the full test after the capture covers pins, checks and the two-pawn rank case
+      // full test after the capture, covers pins, checks and the two pawn rank case
       U64 att = (rook_att(ks, o2) & (p.pieces(them, ROOK) | p.pieces(them, QUEEN))) |
                 (bishop_att(ks, o2) & (p.pieces(them, BISHOP) | p.pieces(them, QUEEN))) |
                 (KnightAtt[ks] & p.pieces(them, KNIGHT)) | (PawnAtt[us][ks] & p.pieces(them, PAWN) & ~sqbb(cs));

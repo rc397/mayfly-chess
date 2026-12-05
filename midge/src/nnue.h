@@ -1,6 +1,3 @@
-// nnue.h: Midge's network. 768 inputs per side (own or their colour, piece type, square seen from that side), one
-// shared layer of H to two accumulators kept per move, squared clipped ReLU, 2H -> 1 with output buckets by piece
-// count. int16 weights: feature layer at scale QA, output at scale QB. Written from scratch, 17 Nov 2026.
 #pragma once
 #include <cmath>
 #include <cstdio>
@@ -34,14 +31,14 @@ inline Net *net = nullptr;
 inline bool loaded = false;
 
 struct alignas(64) Acc { int16_t v[2][H]; };
-// one per search thread: accumulators indexed by the position's move count
+// one per search thread, indexed by the positions move count
 struct AccStack {
   Acc accs[MAXSP + 1];
   bool computed[MAXSP + 1];
-  void reset() { memset(computed, 0, sizeof computed); }   // a new search or position: nothing below is trusted
+  void reset() { memset(computed, 0, sizeof computed); }
 };
 
-// king class for perspective c with its king on ks: bucket * 2 + mirrored (always 0 when KB == 1)
+// bucket * 2 + mirrored, always 0 when KB == 1
 inline int kclass(int c, int ks) {
   if (KB == 1) return 0;
   int s = c == WHITE ? ks : ks ^ 56, f = s & 7, r = s >> 3, fl = f >= 4;
@@ -54,7 +51,8 @@ inline int feat(int c, int pc, int sq, int kc) {
   return (kc >> 1) * 768 + (pc_color(pc) != c) * 384 + pc_type(pc) * 64 + s;
 }
 
-// file: "MIDG", version, H, NB, QA, QB (int32 each), cp_scale (float), then w1, b1, w2 (int16), b2 (int32)
+// file is MIDG, version, H, NB, QA, QB (int32 each), cp_scale (float), then w1, b1, w2 (int16), b2
+// (int32)
 inline bool load_stream(std::istream &f, std::string &err) {
   char mg[4]; int32_t hd[5], kb = 1; float sc;
   f.read(mg, 4); f.read((char *)hd, sizeof hd);
@@ -63,7 +61,7 @@ inline bool load_stream(std::istream &f, std::string &err) {
   if (memcmp(mg, "MIDG", 4) || (hd[0] != 1 && hd[0] != 2) || hd[1] != H || hd[2] != NB || hd[3] != QA || hd[4] != QB || kb != KB) {
     err = "header does not match this build (H " + std::to_string(H) + ", KB " + std::to_string(KB) + ")"; return false;
   }
-  Net *t = new Net;                            // read aside first: a short file must not spoil the net in use
+  Net *t = new Net;                            // read aside first so a short file cant spoil the net in use
   f.read((char *)t->w1, sizeof t->w1); f.read((char *)t->b1, sizeof t->b1);
   f.read((char *)t->w2, sizeof t->w2); f.read((char *)t->b2, sizeof t->b2);
   if (!f) { delete t; err = "file too short"; return false; }
@@ -79,8 +77,7 @@ inline bool load(const std::string &path, std::string &err) {
   return load_stream(f, err);
 }
 
-// The default network inside the binary (build.sh with NET=...): the file's bytes are placed in the program by the
-// assembler, between two labels. Without it an engine that finds no net file has only the stand-in evaluation.
+// the net bytes get placed in the binary by the assembler, between two labels
 #ifdef MIDGE_EMBED
 #ifdef _WIN32
 __asm__(".section .rdata,\"dr\"\n.balign 64\n.globl midge_embed_a\nmidge_embed_a:\n.incbin \"build/embed_net.bin\"\n"
@@ -99,8 +96,7 @@ inline bool load_embedded(std::string &err) {
 inline const bool embedded = false;
 inline bool load_embedded(std::string &err) { err = "no network was built into this binary"; return false; }
 #endif
-// Midge does not play without its network: the reason goes to stdout (as an info string, for a GUI's log) and to
-// stderr, then the program leaves with exit code 1. A clean exit, never a search on something else.
+// no net, no play. say why and exit 1
 [[noreturn]] inline void no_net_exit(const std::string &why) {
   std::string m = "ERROR: no network (" + why + "). Midge needs its network and does not play without it. "
                   "Put midge_net.bin beside the program, or set the UCI option EvalFile to the path of a net file.";
@@ -122,8 +118,7 @@ inline void refresh_one(const Position &p, int16_t *a, int c) {
 }
 inline void refresh(const Position &p, Acc &a) { refresh_one(p, a.v[0], 0); refresh_one(p, a.v[1], 1); }
 
-// One move from the accumulator just below, in one pass over the rows: a quiet move (one piece from, to) or a
-// plain capture (the mover from, to, the captured piece off). The same sums as the general path, in fewer passes.
+// quiet move or plain capture in one pass over the rows, same sums as the general path
 inline bool fused(const Dirty &d, const int16_t *src, int16_t *a, int c, int kc) {
   if (d.n == 1 && d.from[0] >= 0 && d.to[0] >= 0) {
     const int16_t *wf = net->w1[feat(c, d.pc[0], d.from[0], kc)], *wt = net->w1[feat(c, d.pc[0], d.to[0], kc)];
@@ -140,8 +135,8 @@ inline bool fused(const Dirty &d, const int16_t *src, int16_t *a, int c, int kc)
   return false;
 }
 
-// bring the accumulator at p.sp up to date from the nearest computed one below (lazy, so pruned moves cost nothing);
-// a side whose king changed bucket or mirror on the way is rebuilt from the board
+// lazy, from the nearest computed one below, so pruned moves cost nothing. a king that changed
+// bucket means a rebuild from the board
 inline Acc &update(const Position &p, AccStack &st) {
   Acc *accs = st.accs;
   bool *computed = st.computed;
@@ -149,9 +144,8 @@ inline Acc &update(const Position &p, AccStack &st) {
   while (j > 0 && !computed[j] && top - j < 24) j--;
   if (!computed[j]) { refresh(p, accs[top]); computed[top] = true; return accs[top]; }
   if (j == top) return accs[top];
-  // Several moves since the last sums that were kept (19 Nov 2026): the sums of every position on the way are built
-  // and kept, not only the last one, so the next move tried from any of them starts one step away. The same sums
-  // as before. With king buckets this is done only when neither king changed its bucket or mirror on the way.
+  // keep the sums of every position on the way, not just the last, so the next move tried from any
+  // of them is one step away
   if (j + 1 < top) {
     int kcs[2] = {kclass(0, p.king_sq(0)), kclass(1, p.king_sq(1))};
     bool whole = true;
@@ -224,7 +218,6 @@ inline int64_t screlu_dot(const int16_t *a, const int16_t *w) {
 #endif
 }
 
-// side to move's score in centipawns
 inline int evaluate(const Position &p, AccStack &st) {
   Acc &a = update(p, st);
   int b = (popcnt(p.occ[2]) - 2) / 4;
@@ -235,7 +228,7 @@ inline int evaluate(const Position &p, AccStack &st) {
 }
 }  // namespace nnue
 
-// ---------------- hand-made stand-in eval (material plus simple square tables), for tests and the veto ----------------
+// hand made stand-in eval, for tests and the veto
 namespace handeval {
 const int VAL[6] = {100, 310, 330, 500, 900, 0};
 inline int center(int s) { int f = s & 7, r = s >> 3; int df = f < 4 ? 3 - f : f - 4, dr = r < 4 ? 3 - r : r - 4; return 6 - df - dr; }
