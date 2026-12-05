@@ -42,7 +42,6 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REAL = "--real" in sys.argv
-# with --sealed-only, prove compares v1 to v5 alone, for a change that moves v6's defaults on purpose
 SEALED_ONLY = "--sealed-only" in sys.argv
 CODE = os.environ.get("HARNESS_CHESS_DIR") or HERE     # the code under test
 sys.path.insert(0, CODE)
@@ -51,7 +50,7 @@ if not REAL:
     os.environ.setdefault("SYZYGY_DIR", os.path.join(tempfile.gettempdir(), "mayfly_harness_no_tables"))
     os.environ.setdefault("VERSION_DIR", HERE)
 
-import chess                    # python-chess (there is no chess.py in this folder)
+import chess                    # python-chess, theres no chess.py in this folder
 import torch
 
 POSITIONS = [
@@ -73,7 +72,6 @@ POSITIONS = [
 
 
 def board_with_history():
-    """A game with a move stack, so the repetition history is walked (Nf3 Nf6 Ng1 Ng8 Nf3)."""
     b = chess.Board()
     for u in ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3"):
         b.push_uci(u)
@@ -81,11 +79,6 @@ def board_with_history():
 
 
 class HashStub(torch.nn.Module):
-    """A fake network whose every output is a function of the position alone, computed in integers.
-
-    An exact int64 sum over squares, an int64 projection, a prime modulus and a power-of-two divide.
-    The clock and the en passant square enter the hash, so cache_clock has something to key on."""
-
     def __init__(self, seed=20260929):
         super().__init__()
         g = np.random.default_rng(seed)
@@ -130,9 +123,6 @@ def sealed(version):
 
 
 def scrubbed_defaults(code=None):
-    """mcts.py's defaults with every environment name it reads removed, in a fresh interpreter.
-
-    This is what a freeze (train_av.sealed_search) seals."""
     code = code or CODE
     names = set(re.findall(r'E\("([A-Z0-9_]+)"', open(os.path.join(code, "mcts.py"), encoding="utf-8").read()))
     names.add("MLH")
@@ -156,7 +146,6 @@ def make_tree(settings):
 
 
 def walk(root):
-    """Every node reachable from root once, in edge order."""
     out, seen, stack = [], set(), [(root, 0)]
     while stack:
         node, depth = stack.pop()
@@ -196,7 +185,6 @@ def record(t, board, visits, reuse=False):
 
 
 def configs():
-    """What the golden records cover, every sealed version, the v6 defaults, and v4 in pipelines 1 and 2."""
     out = [(f"v{v}", sealed(v), 0) for v in (1, 2, 3, 4, 5)]
     out.append(("v6defaults", scrubbed_defaults(), 0))
     s4 = sealed(4)
@@ -215,7 +203,6 @@ def golden(visits_list=(200, 400)):
                 mv, info, rec = record(t, b, visits)
                 rec.update(version=tag, pipeline=pipe, visits_asked=visits, pos=name)
                 recs.append(rec)
-                # the second move of the pair, for tree reuse and, from v4, the ponder discount
                 if mv is not None and t.root is not None and t.root.kids:
                     b.push(mv)
                     kid = t.root.kids[t.root.moves.index(mv)]
@@ -293,7 +280,6 @@ def cmd_prove(old, new):
 
 
 def invariants(t, info, discounted=False):
-    """Tree invariants after a search has returned, as a list of violations."""
     bad = []
     root = t.root
     if getattr(t, "_collided", None) is not None:
@@ -316,8 +302,8 @@ def invariants(t, info, discounted=False):
             continue
         if float(np.abs(node.F).sum()) != 0.0:
             bad.append(f"F={float(node.F.sum()):.0f} in flight at depth {depth}")
-        # X is a float32 sum added and taken back once per descent, so its residue is rounding and the
-        # bound scales with the descents
+        # X is a float32 sum added and taken back once per descent, so
+        # its residue is rounding and the bound scales with the descents
 
         xtol = 1e-4 + 1e-6 * (float(t.stats.get("collisions", 0)) + 2.0 * float(root.sum_n))
         if float(np.abs(node.X).max(initial=0.0)) > xtol:

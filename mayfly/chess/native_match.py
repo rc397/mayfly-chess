@@ -1,29 +1,3 @@
-r"""A version against itself at a fixed time a move, the numpy pick against the compiled pick.
-
-The compiled pick (native/pick.c) gives the numpy pick's answer bit for bit (harness.py checks it), so
-at a given visit count it cannot change a move. It can change how many visits fit in the time, and
-this measures whether that is worth games. Both sides use the same network and sealed search in one
-process. A is the version as sealed (native_pick off for v4), B is the same search with native_pick
-on, so B's score is the value of the speed alone.
-
-Each move is the search given an allocation of tc seconds under the version's own sealed time rules
-(tm_extend and tm_stop), as the bot plays, without pondering. Each side keeps its tree between moves.
-Visits, evaluations and seconds per searched move are recorded for both sides.
-
-The same 50 openings as search_match (seed 23), each from both sides, give 100 games a time control.
-A game ends by the rules (threefold or the fifty-move rule, as in search_match), or
-  * decided, when both engines agree over their last 4 moves (one side's q above 0.95, the other's
-    below -0.95) and Stockfish at SF_MS agrees by 500 centipawns,
-  * dead drawn, after ply 120 with both sides' last 8 |q| under 0.05 and Stockfish within 50,
-  * at MAX_PLIES, where Stockfish decides at +-300 centipawns, as in search_match.
-Stockfish is asked only when one of the first two fires, and at most once every 8 plies.
-
-  python chess/native_match.py
-  env: TCS=0.1,0.2,0.5,1,3  GAMES=100  OUT=<data>/native_match  VERSION=mayfly_v4.pt
-       SF_MS=200  MAX_PLIES=200  OPENING_SEED=23  SF_PATH=<stockfish>
-Resumable. Every finished game goes to OUT/games_<tc>.jsonl and a rerun replays it. One summary row
-per finished control goes to OUT/native_match.jsonl, and OUT/progress.txt gets a line per game.
-"""
 import gc
 import json
 import math
@@ -52,7 +26,6 @@ FIELDS = ("moves", "searched", "visits", "evals", "spent")
 
 
 def wilson(score, k):
-    """The 95% interval on a score, Wilson as in search_match (Wald collapses at a shutout)."""
     z2 = 1.96 ** 2
     mid = (score + z2 / (2 * k)) / (1 + z2 / k)
     half = 1.96 * math.sqrt(score * (1 - score) / k + z2 / (4 * k * k)) / (1 + z2 / k)
@@ -87,8 +60,6 @@ def main():
     sf_path = E("SF_PATH") or open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
     eng = chess.engine.SimpleEngine.popen_uci(sf_path)
 
-    # As in search_match. python-chess keeps Stockfish on a non-daemon thread, so an uncaught error
-    # would leave the interpreter waiting on it forever, and it is killed as shutdown begins.
     def _kill_engine(e=eng):
         try:
             e.transport.kill()
@@ -98,14 +69,13 @@ def main():
     eng.configure({"Threads": 2, "Hash": 256})
 
     def sf_cp(board):
-        """Stockfish's score for White in centipawns, a mate as +-10000."""
         return eng.analyse(board, chess.engine.Limit(time=SF_MS / 1000.0))["score"].white().score(
             mate_score=10000)
 
     def build(is_b):
         t = MCTS(model, dev, batch=48, cache_size=200000).apply(seal)
-        # The only difference between the sides. v4's seal pins native_pick off, so A is v4 as sealed
-        # and B is v4 with the compiled pick switched on.
+        # the only difference between the sides. A is v4
+        # as sealed, B is v4 with the compiled pick on
         t.native_pick = bool(is_b)
         return t
 

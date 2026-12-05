@@ -23,8 +23,8 @@ from mayfly_chess import MayflyChessNet, matched_dff_h
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-# The Windows console defaults to cp1252, which has no chess glyphs. Ask for UTF-8, then test that
-# it took.
+# the windows console defaults to cp1252, which has no
+# chess glyphs. ask for UTF-8, then test that it took
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
@@ -50,7 +50,6 @@ def tuned_cfg(arch):
 
 
 def load(arch):
-    """Rebuild at the configuration the convergence run actually used, then load strictly."""
     path = os.path.join(HERE, f"ckpt_long_{arch}.pt")
     if not os.path.exists(path):
         raise SystemExit(f"missing {os.path.basename(path)}, put it in {HERE} first")
@@ -73,9 +72,6 @@ def load(arch):
 
 @torch.no_grad()
 def think(model, board, topn=5, castle="king"):
-    """Legal-masked move distribution plus a value, from the side to move.
-
-    castle is the version's castle_prior, where its policy head keeps castling (mcts.policy_index)."""
     ids, cast, flip = board_to_ids(board)
     hm, ep = clock_and_ep(board, flip)
     out = model(torch.tensor([ids], device=device), torch.tensor([cast], device=device),
@@ -84,19 +80,14 @@ def think(model, board, topn=5, castle="king"):
     if not legal:
         return [], 0.5
     idxs = torch.tensor([move_to_idx(m, flip) for m in legal], device=device)
-    # The policy reads castling where the version keeps it (v4 at e1h1 and e1a1). The q head names
-    # castling by the king's destination, so idxs stays.
     pidx = idxs
     if castle != "king":
         from mcts import policy_index
         pidx = torch.from_numpy(policy_index(board, legal, flip, castle)).to(device)
     p = torch.softmax(out["policy"][0][pidx], dim=-1)
     order = torch.argsort(p, descending=True)[:topn]
-    # ChessBench barely trains the value head, so the action-value head is read instead when there
-    # is one.
     if out.get("qvalue") is not None:
-        # Policy weighted, not the maximum, since the maximum of noisy action values is biased
-        # upward. This asks what the position is worth if the model plays as it actually plays.
+        # policy weighted, not the max. the max of noisy action values is biased up
         q = torch.sigmoid(out["qvalue"][0][idxs].float())
         wp = float((p.float() * q).sum() / p.float().sum())
     else:

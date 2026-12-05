@@ -1,11 +1,3 @@
-"""check_net -- is the app's ONNX network the same player as the real one? The same real positions go through the
-torch server's own code (selfplay_remote._torch_net, float32 on the CPU, the reference) and through the ONNX file on
-each place the app can run it (DirectML on every graphics card, and the CPU). Reported: how often the favourite move
-agrees, and the largest differences in the policy, the move values (q) and the position value. Then the speed of
-each card at the app's batch sizes.
-
-  python chess/volunteer/check_net.py MODEL.onnx CKPT.pt POSITIONS.txt [N]
-"""
 import os
 import sys
 import time

@@ -96,9 +96,6 @@ def build():
 
 
 def build_mates():
-    """Positions from the same games where Stockfish sees a forced mate in MATE_MIN to MATE_MAX moves
-    for the side to move (mate in one is handled by root_mate). Only the first such position per game
-    and side, so one mating sequence is not counted several times."""
     out = E("OUT", os.path.join(HERE, "mate_suite.json"))
     depth = int(E("BUILD_DEPTH", 14))
     lo, hi = int(E("MATE_MIN", 2)), int(E("MATE_MAX", 6))

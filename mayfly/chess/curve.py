@@ -1,12 +1,3 @@
-"""Plot the training run, losses, top-1 and top-3 agreement, value errors and bare-network strength.
-
-The losses share a log axis, so equal vertical distances mean equal proportional improvement. The x
-axis is hours of training, which is what version freezes are scheduled against. Panels share the x
-axis, and version freezes and other events are marked across all of them.
-
-    python chess/curve.py            writes curve_mayfly.png
-    env TAG=mayfly, OUT=curve_mayfly.png, X_AXIS=steps or hours, XMAX (in the axis's unit, blank for all)
-"""
 import os, sys, json
 import matplotlib
 matplotlib.use("Agg")
@@ -38,10 +29,7 @@ h = [r for r in h if r.get("it", 0) > 0]
 if not h:
     raise SystemExit("no evaluations recorded yet")
 
-# "t" is seconds since the process started, so it resets on every restart. A restart carries the
-# hours at the checkpoint it resumed from, not at the last evaluation, or training done between the
-# two would be dropped. The resume iteration is backed out of the new process's pace, and the old
-# process's hours at that iteration are read off its own evaluations.
+# t is seconds since the process started, so it resets on every restart
 def _segments(rows):
     segs, prev_t = [], -1.0
     for r in rows:
@@ -53,7 +41,6 @@ def _segments(rows):
 
 
 def _pace(seg):
-    """Iterations an hour over one process's evaluations, or None with fewer than two."""
     dt = (seg[-1]["t"] - seg[0]["t"]) / 3600
     return (seg[-1]["it"] - seg[0]["it"]) / dt if len(seg) > 1 and dt > 0 else None
 
@@ -76,8 +63,8 @@ hours, acc = [], 0.0
 _segs = _segments(h)
 for k, seg in enumerate(_segs):
     if "hours" in seg[0]:
-        # A TPU session's checkpoint, validated by val_point.py. It carries its own trained hours, since the
-        # TPU's training never appears in the GPU trainer's own validations.
+        # a TPU sessions checkpoint carries its own trained hours, the TPUs
+        # training never appears in the gpu trainers own validations
         acc = seg[0]["hours"] - seg[0]["t"] / 3600
     elif k:
         before = _segs[k - 1]
@@ -90,17 +77,13 @@ for k, seg in enumerate(_segs):
             acc += before[-1]["t"] / 3600
     hours += [acc + r["t"] / 3600 for r in seg]
 
-# The axis is training steps. Hours were hours of one GPU trainer, so a TPU session's 8.5 hours came out as about
-# 350 hours carrying five points, and the axis read 1,380 hours on a run six weeks old. A step is 128 positions on
-# every machine, the TPU's included, so each stretch takes the width of the training it did. X_AXIS=hours draws
-# the old axis. `hours` below is the axis position in either case. Things stamped in hours (events, the old
-# version marks) are mapped onto it.
+# the axis is training steps. hours were hours of one gpu trainer, so a TPU sessions
+# 8.5 hours came out as about 350. a step is 128 positions on every machine
 X_AXIS = E("X_AXIS", "steps")
 _h_it = sorted(zip(hours, [r["it"] for r in h]))
 
 
 def x_of_hours(hh):
-    """A time in the run's hours as a position on the axis."""
     if X_AXIS != "steps":
         return hh
     hs, its = [a for a, _ in _h_it], [b for _, b in _h_it]
@@ -121,11 +104,6 @@ if X_AXIS == "steps":
     hours = [r["it"] / 1e6 for r in h]
 
 def smooth(v, w=9):
-    """Centred rolling mean, shrinking the window at the ends rather than dropping them.
-
-    Every top-1 point is one validation batch of 320, with a standard error of about 2.4 points,
-    so the trend is hard to see without smoothing.
-    """
     out, run = [], []
     for x in list(v) + [float("nan")]:          # each run between gaps is smoothed on its own
         if x == x:
@@ -142,22 +120,16 @@ def smooth(v, w=9):
 q = [r["q"] for r in h]
 pol = [r["policy"] for r in h]
 top1 = [100 * r["top1"] for r in h]
-# where the objective changed, if it has, the unmasked series are retired
 cut = next((i for i, r in enumerate(h) if "policy_legal" in r), len(h))
 
-# One strip per quantity in its own units, sharing the x axis. Losses on a log scale, top-1 and top-3
-# as percentages, bare-network strength from strength_probe.py (puzzles, games against Stockfish), move
-# quality, and the win-probability error of the value heads.
 fig, (ax, axt, axs, axq, axm) = plt.subplots(
     5, 1, figsize=(11.5, 13.0), sharex=True,
     gridspec_kw={"height_ratios": [3.0, 1.9, 1.7, 1.3, 1.5], "hspace": 0.12})
 
 
-# No line across a gap. A TPU session validates only its snapshots, one every 30 minutes of its time, which is
-# far apart on this axis, and joining them drew long straight lines that read like measurements. Lines break
-# wherever two points are more than GAP_H apart, and every point measured off the trainer (a snapshot, scored by
-# val_point.py) is drawn as a dot.
-GAP_H = float(E("GAP_H", 0.15 if X_AXIS == "steps" else 12.0))      # 150,000 steps: the trainers validate every 10,000
+# no line across a gap. joining far apart TPU snapshots
+# drew long straight lines that read like measurements
+GAP_H = float(E("GAP_H", 0.15 if X_AXIS == "steps" else 12.0))      # 150,000 steps, the trainers validate every 10,000
 
 
 def points(key, scale=1.0):
@@ -174,12 +146,10 @@ def points(key, scale=1.0):
 
 
 def dots(key, scale=1.0):
-    """The points measured off the trainer (TPU snapshots and checkpoints), which carry their own hours."""
     return ([hours[i] for i, r in enumerate(h) if key in r and "hours" in r],
             [scale * r[key] for r in h if key in r and "hours" in r])
 
 
-# the losses
 ax.set_yscale("log")
 keep = []
 if cut < len(h):
@@ -190,15 +160,12 @@ for key, colour, label in (("policy_legal", "#1f4e79", "policy (legal moves)"),
                            ("att_policy_legal", "#d98b1f", "policy, ATTENTION head"),
                            ("q", "#c0504d", "action value"),
                            ("att_q", "#e07b7b", "action value, ATTENTION head"),
-                           # held-out Lichess deep evaluations, Stockfish at about 25M nodes
                            ("lv_q", "#7a3e9d", "action value vs Lichess deep labels")):
     xs, ys = points(key)
     if xs:
         l, = ax.plot(xs, ys, color=colour, lw=1.8, label=label)
         ax.plot(*dots(key), ls="", marker="o", ms=3.2, color=colour)
         keep.append(l)
-# dh_q is the action-value loss on held-out Kaggle deep labels (top ten moves at depth 35), logged from
-# the first evaluation after DH_SHARE went on. A dotted line in every panel marks the switch.
 xs, ys = points("dh_q")
 if xs:
     l, = ax.plot(xs, ys, color="#0f7c8c", lw=1.8, marker="o", ms=4.5, label="action value vs Kaggle deep labels")
@@ -215,7 +182,6 @@ ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
 ax.grid(True, which="both", alpha=0.16)
 ax.legend(handles=keep, loc="upper right", fontsize=8, framealpha=0.92, ncol=2)
 
-# top-1 and top-3 agreement
 keep = []
 if cut < len(h):
     l, = axt.plot(hours[:cut], smooth(top1[:cut]), color="#a9c79a", lw=1.3,
@@ -234,8 +200,6 @@ for key, colour, label in (("top1_legal", "#2f6b1d", "top-1 (legal moves)"),
 if last:
     axt.annotate(f"{last[1]:.1f}%", (last[0], last[1]), textcoords="offset points",
                  xytext=(-36, 5), fontsize=9, color=last[2], fontweight="bold")
-# Top-3 dashed beside top-1, from the trainer's validation. Older versions get one marker each, all
-# scored on the same validation positions by top3_versions.py.
 _t3 = []
 for key, colour, label in (("top3_legal", "#2f6b1d", "top-3 (legal moves)"),
                            ("att_top3_legal", "#b86e00", "top-3, ATTENTION head")):
@@ -278,7 +242,6 @@ _t1 = top1[:cut] + [100 * r.get("top1_legal", 0) for r in h if "top1_legal" in r
 axt.set_ylim(0, min(100, max(max(_t1 + _t3) * 1.2, 5)))
 axt.legend(handles=keep, loc="lower right", fontsize=7, framealpha=0.92, ncol=2)
 
-# win-probability error of the value heads
 keep = []
 for key, colour, label in (("mae", "#c0504d", "action value, one number"),
                            ("qdist_mae", "#7a4fa3", "action value, 64 buckets"),
@@ -289,7 +252,6 @@ for key, colour, label in (("mae", "#c0504d", "action value, one number"),
         axm.plot(*dots(key), ls="", marker="o", ms=3.0, color=colour)
         keep.append(l)
 axm.set_ylabel("win-probability error")
-# the moves-left head's mean error in plies on held-out Leela positions, on a second axis
 xs, ys = points("mleft_mae")
 if xs:
     axl = axm.twinx()
@@ -302,7 +264,6 @@ axm.grid(True, alpha=0.16)
 if keep:
     axm.legend(handles=keep, loc="upper right", fontsize=8, framealpha=0.92)
 
-# strength of the bare network (strength_probe.py), one point per measured checkpoint
 SP = os.path.join(os.path.dirname(HIST), f"strength_{TAG}.jsonl")
 try:
     _sp = [json.loads(l) for l in open(SP, encoding="utf-8") if l.strip()]
@@ -313,7 +274,6 @@ _by_it = sorted(zip([r["it"] for r in h], hours))
 
 
 def hours_at_iter(it):
-    """Where an iteration falls on this chart's own hours axis."""
     its = [a for a, _ in _by_it]
     hs = [b for _, b in _by_it]
     if it <= its[0]:
@@ -328,7 +288,6 @@ def hours_at_iter(it):
 
 
 def sp_x(r):
-    # versions sit on their own vertical marks, everything else is placed by iteration
     if X_AXIS == "steps":
         return r["iter"] / 1e6
     if r["label"][1:].isdigit() and r.get("hours"):
@@ -369,7 +328,6 @@ if sp_rows:
                          textcoords="offset points", xytext=(4, -10), fontsize=7, color="#355c7d")
     axs.legend(handles=handles, loc="upper left", fontsize=7, framealpha=0.92)
 
-    # how much the network's own move gives away, on held-out positions with every move scored
     rq = [r for r in raw if r.get("regret", {}).get("dp")]
     keep_q = []
     if rq:
@@ -397,7 +355,6 @@ axs.grid(True, alpha=0.16)
 axq.set_ylabel("move quality (%)")
 axq.grid(True, alpha=0.16)
 
-# one set of vertical marks for the whole figure, labelled once inside the top panel
 try:
     vs = json.load(open(os.path.join(VERSIONS, "versions.json")))
 except Exception:
@@ -419,8 +376,7 @@ if ai:
 if di:
     marks.append((hours[di[0]], "distributional heads", "#7a4fa3", "-."))
 marks += [(x_of_hours(ev["h"]), ev["label"].split(",")[0], "#7a4fa3", "--") for ev in events]
-# Every mark keeps its line. Marks closer than 4% of the axis share one label, joined by " / ", and the labels
-# take turns at three heights.
+# marks closer than 4% of the axis share one label, and the labels take turns at three heights
 groups = []
 for x, label, colour, style in sorted(marks):
     for a in (ax, axt, axs, axq, axm):
@@ -430,17 +386,13 @@ for x, label, colour, style in sorted(marks):
     else:
         groups.append([x, [" ".join(label.split())[:18]], colour])
 for k, (x, labels, colour) in enumerate(groups):
-    # a shared label starts at the top, the only height with room for it
     ax.annotate(" / ".join(labels)[:52], (x, 0.97 if len(labels) > 1 else (0.97, 0.66, 0.36)[k % 3]),
                 xycoords=("data", "axes fraction"),
                 rotation=90, textcoords="offset points", xytext=(3, 0), fontsize=7.0,
                 color=colour if len(labels) == 1 else "#555", ha="left", va="top")
 
-# the version numbers as one small table where the top-1 panel is empty, rather than three boxes
-# scattered across the curves
 if vs:
-    # From v4 the policy is trained masked to legal moves, so its unmasked numbers mean nothing.
-    # Each version shows the measure it was trained under, marked when it is the legal one.
+    # from v4 the policy is trained masked to legal moves, so its unmasked numbers mean nothing
 
     def _pol(v):
         return v.get("policy_legal", v.get("policy", 0))
@@ -470,7 +422,6 @@ else:
     ttl = f"policy {pol[-1]:.4f}, action value {q[-1]:.4f}, top-1 {top1[-1]:.1f}%"
 if ai:
     ttl += f"  |  attention: policy {h[-1]['att_policy_legal']:.4f}, top-1 {100*h[-1]['att_top1_legal']:.1f}%"
-# The stretches trained on Kaggle's TPUs, shaded in every panel. No validation runs there, only the snapshot checks.
 for k in range(1, len(hours)):
     if hours[k] - hours[k - 1] > GAP_H:
         for a in (ax, axt, axs, axq, axm):

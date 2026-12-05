@@ -1,8 +1,3 @@
-"""Build the contributor leaderboard (index.html, topcontributors.txt, contributors.json) from the volunteer runs
-kaggle_volunteer_collect.py kept.
-
-  python chess/contributors_page.py [OUT]
-"""
 import glob
 import html
 import json
@@ -20,12 +15,11 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else E("PAGE_OUT", paths.under("selfplay"
 NOTEBOOK = "https://www.kaggle.com/code/rc7530/mayfly-selfplay-volunteer"
 REPO = "https://github.com/rc397/mayfly-chess"
 VERSION = E("VOL_VERSION_NAME", "v6")
-# folders that aren't a Kaggle user: MayFly's own machines show as one honest row
+# folders that arent a kaggle user. mayflys own machines show as one row
 NAMES = {"mayfly-own": "MayFly (own machines)"}
 
 
 def gather():
-    """Everyone's totals, plus their totals for each day a run of theirs was collected (the page's time periods)."""
     people = defaultdict(lambda: {"positions": 0, "games": 0, "labels": 0, "runs": 0, "first": None, "last": None,
                                   "days": defaultdict(lambda: [0, 0, 0])})
     for path in glob.glob(os.path.join(VOL_OUT, "*", "*", "summary.json")):
@@ -68,8 +62,6 @@ def text(rows):
     return "\n".join(lines) + "\n"
 
 
-# The tabs: totals for today, this week (from Monday), this month, this half year, this year or all time, by the
-# visitor's own calendar, from the days embedded in the page. Without scripts the all-time table stays.
 PERIODS_JS = """
 (function () {
   var data = JSON.parse(document.getElementById('data').textContent);
@@ -115,7 +107,7 @@ def page(rows):
         f"<tr><td>{i}</td><td>{html.escape(r['name'])}</td><td class=n>{r['positions']:,}</td>"
         f"<td class=n>{r['games']:,}</td><td class=n>{r['labels']:,}</td></tr>" for i, r in enumerate(rows, 1)) or (
         "<tr><td colspan=5>No contributions yet.</td></tr>")
-    # each contributor's totals by day, for the tabs; "</" escaped so a name can never end the script block
+    # the closing tag is escaped so a name can never end the script block
     days_json = json.dumps({r["name"]: r["days"] for r in rows}, separators=(",", ":")).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

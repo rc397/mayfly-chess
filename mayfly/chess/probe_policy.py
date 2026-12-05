@@ -1,15 +1,3 @@
-"""
-Find whether the policy gap between the tropical and transformer models is in the trunk or the head.
-
-Each trunk is frozen, its trained policy head is discarded, and a fresh linear head is fitted on the
-frozen representation with identical optimisation for both. The cross-entropy each reaches is what
-its representation can support.
-
-  trunks equal, heads differ   the gap is optimisation or readout, and cheap to fix
-  trunks differ                the representation is worse, and the fix is structural
-
-  python chess/probe_policy.py [STEPS] [BSZ]
-"""
 import os, sys, json, time
 import torch, torch.nn as nn, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -47,7 +35,6 @@ def load(arch):
 
 @torch.no_grad()
 def trunk(model, ids, cast, is_trop):
-    """The exact vector the trained policy head was reading, and the pooled alternative."""
     B = ids.shape[0]
     x = model.piece(ids) + model.pos(model.posidx)[None]
     cls = model.cls.expand(B, -1, -1) + model.cast(cast)[:, None, :]

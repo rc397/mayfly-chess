@@ -1,15 +1,3 @@
-r"""round_robin_book builds the round robin's fifty openings into round_robin_book.json.
-
-Every version's search is deterministic, so two versions from the same position and colours play the same
-game every time. A pairing of 100 games therefore needs fifty openings, each played once from each side.
-The openings come from TWIC master games where both players are rated MIN_ELO or more. For each of the most
-played ECO codes it takes the position reached most often after PLIES plies, one per ECO code and no
-position twice. A position is kept only if Stockfish puts it within BAL_CP of level, so the games are about
-the players more than the opening.
-
-  python chess/round_robin_book.py        env N (50) PLIES (10) MIN_ELO (2500) BAL_CP (60) SF_SECONDS (2.0)
-                                              PGN (chess/twic) OUT (chess/round_robin_book.json)
-"""
 import collections
 import glob
 import json
@@ -33,7 +21,6 @@ HEADER = re.compile(r'^\[(\w+) "(.*)"\]\s*$', re.M)
 
 
 def first_moves(movetext, n):
-    """The first n moves of a game's movetext, comments, variations and move numbers taken out."""
     text = re.sub(r"\{[^}]*\}", " ", movetext)
     while "(" in text:
         stripped = re.sub(r"\([^()]*\)", " ", text)
@@ -52,7 +39,6 @@ def first_moves(movetext, n):
 
 
 def games():
-    """(headers, first PLIES moves in SAN) for every game in the TWIC files."""
     for path in sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn"))):
         text = open(path, encoding="utf-8", errors="replace").read()
         for chunk in re.split(r"\n(?=\[Event )", text):

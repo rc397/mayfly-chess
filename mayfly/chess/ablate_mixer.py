@@ -1,14 +1,3 @@
-"""Ablate the tropical mixer fixes one at a time on a fixed training budget.
-
-The trained mixer averages over 7 to 27 of the 65 squares instead of selecting from them.
-LEARN_TS gives the square stage its own learned temperature, which makes it select. MIX_NORM
-rescales the mixer output to unit RMS with a learned gain. Each arm runs over several seeds so the
-seed spread can be read next to the effect. Every arm gets the same budget, so the result is a
-screen, not a converged comparison.
-
-    python chess/ablate_mixer.py [ITERS]
-    SEEDS=0,1,2 sets the seeds.
-"""
 import os, sys, json, time, subprocess
 import statistics as stat
 

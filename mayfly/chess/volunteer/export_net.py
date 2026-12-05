@@ -1,12 +1,3 @@
-"""export_net -- a released version's network as one ONNX file for the volunteer app. ONNX Runtime with DirectML runs
-it on any Windows graphics card (NVIDIA, AMD or Intel), so a volunteer needs no PyTorch.
-
-The graph is selfplay_remote's torch server in one piece: the trunk and the two heads a search reads, then the policy
-at the legal moves, every legal move's q and the policy-weighted value. So the app's server answers a worker exactly
-as the torch server does. Inputs are _prepare's arrays padded to W_FIX moves, with the batch size free.
-
-  python chess/volunteer/export_net.py data/versions/mayfly_v6.1.pt OUT.onnx [fp16|fp32]
-"""
 import os
 import sys
 
@@ -21,8 +12,6 @@ NAMES = ["ids", "cast", "hm", "ep", "I", "Ip", "M"]
 
 
 class Served(torch.nn.Module):
-    """The trunk plus what selfplay_remote's torch server computes after it."""
-
     def __init__(self, net):
         super().__init__()
         self.net = net
@@ -55,7 +44,7 @@ def main():
     model = Served(_torch_net(cfg, params)).eval().to(dev)
     if half:
         model.net.half()
-    torch.backends.mha.set_fastpath_enabled(False)    # the fused encoder layer has no ONNX form; same maths unfused
+    torch.backends.mha.set_fastpath_enabled(False)    # the fused encoder layer has no ONNX form, same maths unfused
     with torch.no_grad():
         torch.onnx.export(model, example(8, half, dev), out, input_names=NAMES, output_names=["pg", "q", "val"],
                           dynamic_axes={n: {0: "batch"} for n in NAMES + ["pg", "q", "val"]},

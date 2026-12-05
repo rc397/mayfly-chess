@@ -1,14 +1,3 @@
-r"""selftest exercises the real code paths rather than proxies for them.
-
-A log line that says "listening", a live process or an open port does not prove the board can play. So
-besides unit checks of the search, trainer and tools, this starts a real server on a spare port, talks
-to it over real HTTP as several browsers at once, and asserts on what comes back. Nothing here reads a
-log.
-
-  python chess/selftest.py           everything
-  python chess/selftest.py fast      skip the ones that need a search
-  env: SELFTEST_PORT=8099  VERSION=mayfly_v1.pt
-"""
 import os, sys, json, time, threading, subprocess, urllib.request, urllib.error, http.cookiejar
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
@@ -27,8 +16,6 @@ def check(name, ok, detail=""):
 
 
 class Browser:
-    """One visitor, with its own cookie jar, which is the whole point of the exercise."""
-
     def __init__(self, name):
         self.name = name
         self.jar = http.cookiejar.CookieJar()
@@ -50,12 +37,7 @@ class Browser:
         return None
 
 
-# ---------------------------------------------------------------- unit checks, no server needed
 def unit_the_visit_counters_balance():
-    """Selection adds a visit and a virtual loss on the way down, backup takes back the virtual
-    loss, and _unwind takes back both when a descent collides. If those three disagree the counters
-    drift silently in proportion to the collision count, which is high in this search. Checked at
-    two virtual loss settings, since at 1.0 they could agree by accident."""
     import torch, chess
     from mcts import MCTS
 
@@ -65,9 +47,6 @@ def unit_the_visit_counters_balance():
             return {"h": torch.zeros(n, 4), "policy": torch.randn(n, 4162),
                     "value": torch.zeros(n), "qvalue": torch.randn(n, 4162)}
 
-    # Each rule by name. From v4 virtual_mean is the default and `vl` is not read at all, so the two
-    # loss settings are pinned to the loss, and the mean and held collisions (collide 2) are checked
-    # beside them.
     rules = (("vl 1.0", {"virtual_mean": False, "vl": 1.0, "collide": 0}),
              ("vl 2.5", {"virtual_mean": False, "vl": 2.5, "collide": 0}),
              ("virtual mean", {"virtual_mean": True, "collide": 0}),
@@ -83,8 +62,8 @@ def unit_the_visit_counters_balance():
             bad.append(f"{name}: children sum to {float(r.N.sum()):.1f}, root says {r.sum_n:.1f}")
         if float(r.N.min()) < 0:
             bad.append(f"{name}: a child has {float(r.N.min()):.1f} visits")
-        # nothing may still be in flight anywhere in the tree once the search has returned
-        # counts must be exactly zero, while the pending value is float32 and keeps rounding, about 1e-6
+        # nothing may still be in flight once the search has returned. counts
+        # must be exactly zero, the pending value is float32 and keeps rounding
         f_left, x_left, stack = 0.0, 0.0, [r]
         while stack:
             n = stack.pop()
@@ -98,13 +77,6 @@ def unit_the_visit_counters_balance():
 
 
 def unit_the_batch_is_filled():
-    """A forward pass costs the same at batch 8 as at batch 48, so a half-empty batch is a
-    half-wasted pass. `_descend` already counts each pending leaf at the root, so the collection
-    loop must not count them again against the visit budget, or it stops at half a batch. The move
-    returned would still be right, so only this check notices.
-
-    The floor is visits/batch. Allowed slack covers one tail batch a search plus the saturation
-    cap firing on a crowded tree."""
     import torch, chess
     from mcts import MCTS
 
@@ -114,18 +86,13 @@ def unit_the_batch_is_filled():
             return {"h": torch.zeros(n, 4), "policy": torch.randn(n, 4162),
                     "value": torch.zeros(n), "qvalue": torch.randn(n, 4162)}
 
-    # At production settings. The double count only bites once the remaining budget drops below
-    # 2 x batch, so at 300 visits and batch 16 the check would pass even with the bug. With the bug
-    # it takes 15 passes and without it 10 (floor 8.33), so the limit sits between them at 11.25.
-    #
-    # Under virtual loss, where it was calibrated. virtual_mean (the v4 default) fills a batch less by
-    # design, since a pending visit barely discourages its path. The accounting guarded here is shared
-    # by both.
+    # at production settings. the double count only bites once the remaining budget drops
+    # below 2 x batch, so at 300 visits and batch 16 the check would pass even with the bug
     torch.manual_seed(0)
     visits, batch = 400, 48
     t = MCTS(Stub(), "cpu", batch=batch)
     t.virtual_mean = False
-    t.collide = 0                       # and without held collisions, v4's default
+    t.collide = 0
     t.search(chess.Board(), visits=visits, reuse=False)
     floor = visits / batch
     got = t.stats["batches"]
@@ -135,12 +102,6 @@ def unit_the_batch_is_filled():
 
 
 def unit_a_stale_source_is_reported():
-    """A running board holds the modules it imported at startup, which is invisible from outside
-    (the port answers, /api/health returns 200, a forward pass succeeds) while the engine is
-    whatever was on disk when the process began.
-
-    Exercised against the fault, not just the happy path. The mtimes are forced rather than the
-    files touched, so running the suite does not mark the live board stale."""
     import play_web
 
     play_web.SOURCE_MTIMES.clear()
@@ -158,9 +119,6 @@ def unit_a_stale_source_is_reported():
 
 
 def unit_batched_leaf_values_match_the_loop():
-    """_evaluate computes leaf values with one gather for the whole batch instead of a loop with a
-    GPU sync per node. A speedup must not change the values, so this recomputes them the old way
-    and demands they agree."""
     import torch, chess, numpy as np
     from mcts import MCTS, Node, _native_moves
     from moves import move_to_idx
@@ -182,9 +140,6 @@ def unit_batched_leaf_values_match_the_loop():
         boards.append(b.copy(stack=False))
 
     t = MCTS(Stub(), "cpu", batch=8)
-    # Real nodes, built the way the tree builds them, since _prepare reads the key and the compiled
-    # generator's move indices (IX, under timing_fixes). Where the generator is not built, IX is None
-    # and _prepare indexes the moves in Python, which is compared just the same.
     t._nm = _native_moves() if t.timing_fixes else None
     nodes = [Node(x, t.draw_plies, t._nm) for x in boards]
     _, got, _ = t._evaluate(nodes)
@@ -207,9 +162,6 @@ def unit_batched_leaf_values_match_the_loop():
 
 
 def _det_stub():
-    """A stub whose output depends on the POSITION and not on call order, so two searches of the
-    same position are comparable. The randn stub used elsewhere cannot be used for anything that
-    compares two runs."""
     import torch
 
     class Det(torch.nn.Module):
@@ -224,11 +176,6 @@ def _det_stub():
 
 
 def unit_the_power_mean_is_a_mean():
-    """p = 1 must reproduce the arithmetic mean exactly, or turning the feature off does not turn it
-    off. For p > 1 the power mean must sit between the mean and the maximum, closer to the best child
-    than an average without being the max.
-
-    Checked on hand-built statistics rather than a search, because the property is arithmetic."""
     import numpy as np, torch, chess
     from mcts import MCTS
 
@@ -261,18 +208,6 @@ def unit_the_power_mean_is_a_mean():
 
 
 def unit_the_graph_merges_transpositions():
-    """MCGS has to actually merge, and must not build a cycle. A cycle would make the principal
-    variation walk forever, and a repetition is how one would appear. The ply is in the key to
-    prevent it, and this asserts the PV still terminates.
-
-    The evaluation saving is measured with the cache off, which is not a production claim. With the
-    position cache a transposition is already served without a forward pass, so in real games MCGS
-    saves almost no evaluations and its value is the shared statistics. `cache_size=0` isolates the
-    merging mechanism.
-
-    1,000 visits, because a merge also needs the same fifty-move count (the key carries no clock).
-    At 300 visits this position only meets transpositions with different clocks, so nothing merges,
-    correctly."""
     import chess
     from mcts import MCTS
 
@@ -298,8 +233,6 @@ def unit_the_graph_merges_transpositions():
 
 
 def unit_early_stop_never_changes_the_move():
-    """Stopping early is only allowed when no remaining visit could change the answer. If the move
-    ever differs, the condition is wrong and the feature is trading strength for time silently."""
     import chess
     from mcts import MCTS
 
@@ -312,7 +245,7 @@ def unit_early_stop_never_changes_the_move():
         for on in (False, True):
             t = MCTS(_det_stub(), "cpu", batch=8, cache_size=0)
             t.early_stop = on
-            t.lcb = False          # under lcb the rule stands down (the bound picks the move), so off
+            t.lcb = False
             mv, info = t.search(chess.Board(fen), visits=240, reuse=False)
             got[on] = (mv, info["visits"])
             stopped += t.stats["early_stop"]
@@ -323,8 +256,6 @@ def unit_early_stop_never_changes_the_move():
 
 
 def unit_the_leaf_search_sees_a_hanging_piece():
-    """The captures-only leaf search exists for one case, a leaf where the side to move can simply
-    take something. If it cannot see a queen en prise it is not worth its cost."""
     import chess
     from mcts import MCTS
 
@@ -339,13 +270,6 @@ def unit_the_leaf_search_sees_a_hanging_piece():
 
 
 def unit_each_version_keeps_its_own_search():
-    """A frozen version plays with the search it was frozen against. v1 predates the virtual loss
-    change and must still get 1.0, and v2 must get 2.0. If search improvements leaked backwards onto
-    old versions, every rung of the ladder would be on today's tree and v1 against v2 would measure
-    nothing.
-
-    The refusal is checked too. A typo in a version's manifest must raise, not silently hand that
-    version today's defaults."""
     import chess
     from mcts import MCTS, pinned_search, SEARCH_KEYS
 
@@ -382,14 +306,6 @@ def unit_each_version_keeps_its_own_search():
 
 
 def unit_the_calibration_stretches_the_middle():
-    """The calibration map widens the band the search cannot resolve. The leaf value spans only 0.068
-    across the quiet middlegame where Stockfish spans 0.270, so Q loses to U before it starts.
-
-    Four things must hold. With no map on disk it is the exact identity. With a map it is monotone, so
-    it never reorders siblings. It widens the middle rather than merely shifting it. And a forced mate
-    is still found, because an exact terminal must not be stretched onto an estimated scale.
-
-    Built on a synthetic map so it does not depend on a file that only a GPU run produces."""
     import numpy as np, chess
     import mcts as M
     from mcts import MCTS
@@ -403,7 +319,7 @@ def unit_the_calibration_stretches_the_middle():
             if t._stretch(v) != v:
                 bad.append(f"no map, but {v} became {t._stretch(v)}")
 
-        # the measured shape, the model uses about [-0.6, 0.3] where Stockfish uses [-1, 1]
+        # the measured shape, the model uses about [-0.6, 0.3] where stockfish uses [-1, 1]
         xs = np.linspace(-0.6, 0.3, 21)
         ys = np.linspace(-1.0, 1.0, 21)
         M._CALIB = (xs, ys)
@@ -414,27 +330,23 @@ def unit_the_calibration_stretches_the_middle():
         if narrow <= 0.1 * 1.5:
             bad.append(f"the middle was not widened: 0.10 became {narrow:.3f}")
 
-        # A terminal must reach backup unstretched, and a network value must be stretched. Checking
-        # the move played would only test the stub's arbitrary priors, so this watches the values
-        # entering _backup and runs the same search twice, once each way.
-        #
-        # Thirty pieces on the board, so tablebases (where installed) cannot answer every leaf and
-        # the result does not depend on the machine.
+        # checking the move played would only test the stubs arbitrary
+        # priors, so this watches the values entering _backup
         def watched(cal):
             seen = []
 
             class Watch(MCTS):
-                def _backup(self, path, leaf_value, **kw):     # m is the moves-left estimate
+                def _backup(self, path, leaf_value, **kw):
                     seen.append(round(float(leaf_value), 9))
                     return super()._backup(path, leaf_value, **kw)
 
             w = Watch(_det_stub(), "cpu", batch=8, cache_size=0)
             w.calibrate = cal
-            # The stub's arbitrary priors need v5's wider exploration to reach the mate at 600 visits.
-            # With v6's c2 of 1.07 Qxf7 is never visited and the precondition below fails.
+            # the stubs arbitrary priors need v5s wider exploration to reach
+            # the mate at 600 visits. with c2 1.07 Qxf7 is never visited
             w.c2 = 1.70513
-            # This measures a mate reached inside the tree. v4's root_mate plays a mate in one before
-            # any tree exists, which is right for play and leaves nothing here to measure.
+            # v4s root_mate plays a mate in one before any tree
+            # exists, which leaves nothing here to measure
             w.root_mate = False
             w.tb_dtz = False
             # 3.Qf3 against 2...Nc6, so Qxf7 is mate in one with everything still on the board
@@ -446,8 +358,7 @@ def unit_the_calibration_stretches_the_middle():
 
         off, _ = watched(False)
         on, hit = watched(True)
-        # The precondition, asserted. If the terminal is never reached the test proves nothing, and it
-        # should say so rather than blame the code.
+        # if the terminal is never reached the test proves nothing, and it should say so
         if hit == 0:
             bad.append("the mating move was never visited, so this proves nothing")
         elif not any(abs(abs(v) - 1.0) < 1e-9 for v in on):
@@ -463,8 +374,6 @@ def unit_the_calibration_stretches_the_middle():
 
 
 def unit_importing_the_board_does_not_read_our_arguments():
-    """Many analysis tools import play_web for `load_version`, so play_web must not read argv[1] as
-    its port at import time, or a tool with its own non-numeric first argument dies on import."""
     import subprocess, sys as _s
     code = ("import sys; sys.path.insert(0, r'%s'); sys.argv = ['x', 'mcgs=1', '60']; "
             "import play_web; print(play_web.PORT)" % HERE)
@@ -475,18 +384,12 @@ def unit_importing_the_board_does_not_read_our_arguments():
 
 
 def unit_the_tree_policies_agree_with_what_the_page_shows():
-    """`explain` shows prior, Q, U and Q+U to a person. Both it and `_select` call `_terms`, and this
-    asserts they cannot drift apart by checking that the move the rows rank first is the move
-    selection returns.
-
-    Also checks the other policies run and that the default is unchanged."""
     import numpy as np, chess
     from mcts import MCTS
 
     bad = []
     b = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
     base = None
-    # the policy a tree gets when nobody sets one
     default_pol = MCTS(None, "cpu").tree_policy
     for pol in ("puct", "puct_v", "uct_v_p"):
         t = MCTS(_det_stub(), "cpu", batch=8, cache_size=0)
@@ -501,15 +404,11 @@ def unit_the_tree_policies_agree_with_what_the_page_shows():
         if not rows:
             bad.append(f"{pol}: explain returned nothing")
             continue
-        # the row with the highest Q+U must be the one _select would take right now, fed the same
-        # FPU base `_descend` feeds it, so the comparison is with the search itself
         top = max(rows, key=lambda r: r["puct"])["move"]
         chosen = t.root.moves[t._select(t.root, t._fpu_base(t.root), is_root=True)].uci()
         if top != chosen:
             bad.append(f"{pol}: the page ranks {top} first, the search takes {chosen}")
 
-    # Setting the default must be the same as not setting it, so a tree left alone plays exactly the
-    # move of one told the default policy by name.
     t = MCTS(_det_stub(), "cpu", batch=8, cache_size=0)
     mv2, _ = t.search(b.copy(), visits=300, reuse=False)
     if base is not None and mv2 is not None and mv2.uci() != base:
@@ -519,9 +418,6 @@ def unit_the_tree_policies_agree_with_what_the_page_shows():
 
 
 def unit_the_variance_estimate_is_a_variance():
-    """The variance-aware policies are only as good as sigma. An action whose backed-up values are all
-    identical has variance zero, and one whose values disagree has variance above zero. An unvisited
-    action reports 1.0, the largest value on a [-1, 1] scale, as maximal uncertainty."""
     import numpy as np
     from mcts import MCTS
 
@@ -548,11 +444,6 @@ def unit_the_variance_estimate_is_a_variance():
 
 
 def unit_a_job_can_be_restarted_from_its_marker():
-    """A supervised job that only works when started by hand is a job that stays down.
-
-    Self-play must find the trainer's checkpoint from the launched configuration, not beside the
-    source, so a supervisor restart without the shell's environment still works. With a temporary
-    autostart.json naming a CKPT_DIR, `ckpt_dir` must return that and not the source directory."""
     import json as _json, tempfile, shutil
     import selfplay
 
@@ -576,9 +467,8 @@ def unit_a_job_can_be_restarted_from_its_marker():
             shutil.move(keep, real)
         elif os.path.exists(real):
             os.remove(real)
-    # The architecture, from a checkpoint that carries none. The live checkpoint has no cfg, and
-    # hard-coded defaults would build the wrong shapes silently under strict=False. Exercised with a
-    # D nothing would ever default to.
+    # the live checkpoint has no cfg, and hard-coded defaults
+    # would build the wrong shapes silently under strict=False
     try:
         if had:
             shutil.copy2(real, keep)
@@ -596,11 +486,7 @@ def unit_a_job_can_be_restarted_from_its_marker():
         elif os.path.exists(real):
             os.remove(real)
 
-    # And against the real configuration. The name is checked everywhere, but the file only exists on
-    # a machine that trains, so that part is gated.
     where = selfplay.model_path()
-    # "this machine trains" means a checkpoint directory was configured, since `ckpt_dir` falls back
-    # to the source folder, which always exists
     d = selfplay.ckpt_dir()
     trains = os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(HERE)
     if trains and not os.path.exists(where):
@@ -613,17 +499,6 @@ def unit_a_job_can_be_restarted_from_its_marker():
 
 
 def unit_gumbel_concentrates_the_budget():
-    """Gumbel AlphaZero exists because PUCT spreads a few hundred visits across every root move
-    and then compares its favourite against moves it barely looked at. Sequential Halving instead
-    shortlists, gives every survivor EQUAL visits, and halves, so the comparison at the end is
-    between candidates that got the same look.
-
-    Four properties, each a way the implementation could be wrong and still run.
-      the shortlist is honoured        no more than gumbel_m root moves ever touched
-      the budget concentrates          top two hold far more than PUCT's top two
-      the move comes from the shortlist, not from argmax(N)
-      early stopping is off            it compares visit counts, and these are equal by design
-    """
     import numpy as np, chess
     from mcts import MCTS
 
@@ -659,14 +534,10 @@ def unit_gumbel_concentrates_the_budget():
 
 
 def unit_the_tablebases_are_used():
-    """Under seven pieces the answer is a fact, not an estimate, and the value head is the weakest
-    thing the network has. The search must actually probe the tablebases."""
     import torch, chess
     from mcts import MCTS, tablebase
 
     if tablebase() is None:
-        # skipped like the other two tablebase checks, since a machine without the tables cannot say
-        # anything about the wiring either way
         print("  syzygy probes: no tables on this machine, skipped", flush=True)
         return
 
@@ -677,8 +548,8 @@ def unit_the_tablebases_are_used():
                     "value": torch.zeros(n), "qvalue": None}
 
     t = MCTS(Stub(), "cpu", batch=8)
-    # The test positions are checked for legality first, so an impossible position (probe_wdl refuses
-    # it) is not mistaken for a bug in the tablebase wiring.
+    # test positions are checked for legality first, so an impossible
+    # position isnt mistaken for a bug in the tablebase wiring
     cases = [("k7/8/2K5/8/8/8/8/7Q w - - 0 1", 1.0, "KQ v K, the side with the queen to move"),
              ("k7/8/2K5/8/8/8/8/7Q b - - 0 1", -1.0, "the same position from the bare king"),
              ("k7/8/2K5/8/8/8/8/7B w - - 0 1", 0.0, "KB v K, drawn")]
@@ -701,13 +572,6 @@ def unit_the_tablebases_are_used():
 
 
 def unit_a_dead_loader_does_not_hang_the_run():
-    """If a loader's filler thread dies (for example from a transient out of memory), the main loop
-    would wait forever on a queue nothing fills, with the process alive and idle. next() must raise
-    instead.
-
-    The loaders are not constructed here, which would want the corpus and a minute of shard
-    scanning. The method is called against a stand-in with the same three attributes it reads.
-    """
     import queue as _q, threading, time as _t
     from data_av import AVLoader
     from data_packed import PackedLoader
@@ -739,14 +603,6 @@ def unit_a_dead_loader_does_not_hang_the_run():
 
 
 def unit_the_process_list_is_not_truncated():
-    """The supervisor decides what to restart from a list of running processes. PowerShell wraps
-    string output at the host width, only eighty columns under a scheduled task, which would cut the
-    script names off and make every job look dead.
-
-    The check that holds anywhere is that this process, running selftest.py, appears in its own
-    answer. In a wide console this passes even with the bug, which is why supervise.procs() also
-    refuses to return a list that does not contain itself.
-    """
     import supervise
     rows = supervise.procs()
     if rows is None:
@@ -760,9 +616,6 @@ def unit_the_process_list_is_not_truncated():
 
 
 def unit_a_stop_does_not_kill_the_next_search():
-    """stop() ends a ponder by setting a flag. If nothing cleared it, the next real search would fail
-    its first loop check, do zero visits and return the first legal move python-chess generates. After
-    an unexpected reply, when tactics happen, that would be the move played."""
     import torch, chess
     from mcts import MCTS
 
@@ -773,15 +626,13 @@ def unit_a_stop_does_not_kill_the_next_search():
                     "value": torch.zeros(n), "qvalue": None}
 
     t = MCTS(Stub(), "cpu", batch=8)
-    t.stop()                                   # exactly what stop_pondering does
+    t.stop()
     mv, info = t.search(chess.Board(), visits=32)
     check("a stopped ponder does not kill the next search", info.get("visits", 0) >= 32,
           f"{info.get('visits', 0)} visits after a stop")
 
 
 def unit_move_space():
-    """Every move index must survive a round trip, or a move the model wants is a move it cannot
-    play. Underpromotions are the ones that break."""
     import chess
     from moves import move_to_idx, idx_to_move, N_MOVES
     bad = []
@@ -797,16 +648,13 @@ def unit_move_space():
                     bad.append((m.uci(), i))
     check("every move index is inside the move space", not bad, f"{len(bad)} outside" if bad else "")
 
-    # the four promotion pieces must give four DIFFERENT indices from the same square pair
+    # the four promotion pieces must give four different indices from the same square pair
     seen = {move_to_idx(chess.Move(52, 60, promotion=p), False)
             for p in (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT)}
     check("the four promotions are four different moves", len(seen) == 4, f"{len(seen)} distinct")
 
 
 def unit_clock_and_ep():
-    """python-chess disagrees with itself about en passant. ep_square is set whenever a pawn just
-    moved two squares, while the FEN only shows it when the capture is actually legal. The corpus
-    uses the FEN convention, so this does."""
     import chess
     from chess_net import clock_and_ep
     b = chess.Board()
@@ -820,11 +668,6 @@ def unit_clock_and_ep():
 
 
 def unit_the_batch_encoder_equals_board_to_ids():
-    """_prepare decodes the nodes' transposition keys with numpy instead of walking each board (about
-    8 times faster). It must give what board_to_ids and clock_and_ep give, to the last bit, on every
-    kind of position, both colours, en passant that is legal and en passant that is only set, every
-    castling combination, promotions, clocks past 100, and castling flags a hostile FEN contradicts,
-    with and without a move stack."""
     import random, chess
     from chess_net import board_to_ids, clock_and_ep
     from encode import encode_keys
@@ -877,8 +720,6 @@ def unit_the_batch_encoder_equals_board_to_ids():
 
 
 def unit_adapter_is_identity_at_birth():
-    """The opponent adapter must start as exactly the frozen model, or every game begins with a
-    different engine than the one that was measured."""
     import torch, chess
     from ttt import OpponentModel
 
@@ -893,8 +734,6 @@ def unit_adapter_is_identity_at_birth():
 
 
 def unit_adapter_only_touches_their_nodes():
-    """The adapter predicts the person. If it leaked into nodes where the engine is to move it would
-    change the engine's own judgement."""
     import torch, chess, numpy as np
     from mcts import MCTS, Node
 
@@ -919,8 +758,6 @@ def unit_adapter_only_touches_their_nodes():
     t = MCTS(m, "cpu")
     t.opponent, t.opp_colour = Adapter(), chess.BLACK
 
-    # real nodes, as the tree builds them, since _prepare reads IX
-    # (see unit_batched_leaf_values_match_the_loop)
     white = chess.Board()
     black = chess.Board(); black.push_san("e4")
     pol, _, _ = t._evaluate([Node(white, t.draw_plies, t._nm), Node(black, t.draw_plies, t._nm)])
@@ -929,7 +766,6 @@ def unit_adapter_only_touches_their_nodes():
           f"engine-to-move {float(pol[0].max()):.2f}, person-to-move {float(pol[1].max()):.2f}")
 
 
-# ---------------------------------------------------------------- the server, over real HTTP
 def server_up(proc, timeout=300):
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -954,7 +790,7 @@ def http_checks():
     sb = b.post("new")
     check("a new game starts on move one", not sa["movelist"].count("1."), "")
 
-    # Two people, two boards. Player b must not see the move player a just made.
+    # two people, two boards. player b must not see the move player a just made
     sa = a.post("move", uci="e2e4")
     sb = b.post("state")
     check("one player's move does not appear on another's board",
@@ -966,14 +802,12 @@ def http_checks():
     check("and the same in the other direction",
           "d4" in sb["movelist"] and "d4" not in sa["movelist"])
 
-    # the engine must actually reply, not leave it as your move forever. Not via
-    # chess.Board(fen).move_stack, since a FEN has no history and that is always zero.
+    # not via chess.Board(fen).move_stack, a FEN has no history and that is always zero
     check("the engine replies", sa["plies"] == 2 and sa["last"] is not None,
           f"{sa['plies']} plies, engine played {sa['last']}")
     fen_a = chess.Board(sa["fen"])
     check("the position is legal after the engine moved", fen_a.is_valid(), sa["fen"])
 
-    # legal moves the page draws must be the legal moves of the position it is showing
     board = chess.Board(sa["fen"])
     real = {}
     for m in board.legal_moves:
@@ -991,19 +825,16 @@ def http_checks():
     junk = a.post("move", uci="not a move")
     check("rubbish input is survived", isinstance(junk, dict) and "fen" in junk)
 
-    # undo takes back a pair
     n_before = a.post("state")["plies"]
     n_after = a.post("undo")["plies"]
     check("undo takes back your move and its reply", n_after == max(0, n_before - 2),
           f"{n_before} to {n_after}")
 
-    # the visit dropdown must reach the engine
     s = a.post("depth", d=1600)
     check("the visit setting is the one the engine gets", s["depth"] == 1600, str(s["depth"]))
     s = a.post("depth", d=400)
 
-    # Choosing an engine must reach a real handler. The version is per session, so one player
-    # switching must not move anyone else's engine.
+    # the version is per session, so one player switching must not move anyone elses engine
     s = a.post("new")
     menu = s.get("opponents") or []
     check("the board offers every frozen version", len(menu) >= 2,
@@ -1023,7 +854,6 @@ def http_checks():
         s3 = a.post("opponent", which=was)
         check("and it switches back", s3["opponent"] == was, s3["opponent"])
 
-    # swapping sides must make the engine move first
     s = a.post("new")
     s = a.post("swapsides")
     check("swapping sides makes the engine open",
@@ -1035,14 +865,12 @@ def http_checks():
     u = Browser("u")
     u.get()
     s = u.post("new")
-    # walk a pawn to the eighth rank by force is slow, so check the parse path directly instead
+    # walking a pawn to the eighth rank by force is slow, so check the parse path directly
     s = u.post("move", uci="e2e4")
     check("a five character move is parsed", "fen" in s)
 
 
 def concurrency_check(n=5):
-    """Five people at once. The question is not speed, it is whether anything deadlocks or leaks
-    from one game into another."""
     import chess
     brs = [Browser(f"p{i}") for i in range(n)]
     for b in brs:
@@ -1075,10 +903,7 @@ def concurrency_check(n=5):
 
 
 def search_report_check():
-    """The page must report what the tree concluded, not only the bare network's opinion, so the
-    number on screen is the one the engine played on."""
     if FAST:
-        # `fast` starts the board at VISITS 0, the bare network, so there is no tree to report
         print("  search report: fast mode plays the bare network, no tree to report, skipped", flush=True)
         return
     r = Browser("r")
@@ -1093,9 +918,6 @@ def search_report_check():
 
 
 def clock_checks():
-    """A real clock over real HTTP. Setting one restarts the game with both clocks full, the engine
-    spends its own time and gets some back through the increment, and the page is told enough to
-    draw a countdown. The engine must never spend more than the allocator allows."""
     b = Browser("clock")
     b.get()
     st = b.post("tc", v="60+2", timeout=300)
@@ -1108,7 +930,6 @@ def clock_checks():
     before = st["clock"]["them"]
     st = b.post("move", uci="e2e4", timeout=300)
     them, you = st["clock"]["them"], st["clock"]["you"]
-    # the engine thought, so its clock moved, and 60+2 at ply 1 allocates well under ten seconds
     check("the engine pays for its own thinking", before - them > 0.02,
           f"{before:.1f}s to {them:.1f}s")
     check("one move cannot eat the clock", before - them < 10.0, f"spent {before-them:.2f}s")
@@ -1119,8 +940,6 @@ def clock_checks():
 
 
 def game_log_checks():
-    """Games against people reach positions self-play cannot generate, since the model does not play
-    like a human. They are only useful if they are kept and attributed."""
     import glob
     b = Browser("logger")
     b.get()
@@ -1132,7 +951,7 @@ def game_log_checks():
     for uci in ("e2e4", "g1f3", "f1c4", "b1c3"):
         b.post("move", uci=uci, timeout=300)
     before = len(glob.glob(os.path.join(HERE, "selftest_games", "*.pgn")))
-    b.post("new", timeout=300)          # abandoning a game still keeps it
+    b.post("new", timeout=300)
     pgns = glob.glob(os.path.join(HERE, "selftest_games", "*.pgn"))
     check("an abandoned game is still written", len(pgns) > before,
           f"{len(pgns)} pgn file(s)")
@@ -1144,8 +963,7 @@ def game_log_checks():
               os.path.basename(newest))
         check("a serious game is saved as serious, with the player's rating",
               '[Serious "yes"]' in body and '2090' in body, os.path.basename(newest))
-    # The name must outlive the process. Kept only on the Session object, a restart, an eviction or
-    # a long idle spell would file the next game under "anonymous".
+    # the name must outlive the process, or a restart would file the next game under anonymous
     names = os.path.join(HERE, "player_names.json")
     saved = json.load(open(names, encoding="utf-8-sig")) if os.path.exists(names) else {}
     check("the name you typed is kept where a restart cannot lose it",
@@ -1158,10 +976,6 @@ def game_log_checks():
 
 
 def idle_checks():
-    """The board gives the GPU back when nobody is playing, and the health check must not count as
-    somebody playing. The supervisor asks every five minutes whether the board can think, and if
-    that counted as activity the board would never go idle.
-    """
     import urllib.request as U
 
     def health():
@@ -1199,8 +1013,6 @@ def idle_checks():
 
 
 def tactics_checks():
-    """Two positions with one right answer each. Not a strength test but a check that the search runs
-    at all, since an engine doing zero visits fails both."""
     import chess
     t = Browser("t")
     t.get()
@@ -1225,7 +1037,6 @@ def tactics_checks():
 
 
 def reap_strays(port):
-    """Kill any board left listening on this suite's port by an interrupted earlier run."""
     me = os.getpid()
     killed = []
     try:
@@ -1248,15 +1059,6 @@ def reap_strays(port):
 
 
 def unit_the_legality_mask_never_hides_the_target():
-    """The mask must reproduce python-chess exactly, and must never hide a move being trained on.
-
-    A target move the mask calls illegal gets zero probability, which is an infinite cross-entropy,
-    and the decode is not perfect (about one record in 250). So batch_tensors adds the target's own
-    moves to the mask, and this checks that on a record deliberately built to need it.
-
-    Exactness matters the other way too. A mask that wrongly hides a legal move teaches the head to
-    put no prior on it, while `_expand` still offers it to PUCT at play time. So castling rights and
-    the en passant square are reconstructed and checked here, not just the piece placement."""
     import numpy as np, torch, chess
     import torch.nn.functional as F
     from pack import encode_record, batch_tensors, legal_mask, DT
@@ -1276,8 +1078,8 @@ def unit_the_legality_mask_never_hides_the_target():
         return encode_record(ids, cast, idx, [0] * len(idx), 10, feat, 0, True,
                              b.halfmove_clock, ep, True, epv), b, flip
 
-    # Castling for both colours, en passant and a promotion, the things a decode that only restores
-    # piece placement gets wrong, and each a move the head must be able to learn a prior for.
+    # castling for both colours, en passant and a promotion, the
+    # things a decode that only restores piece placement gets wrong
     cases = [
         ("start position",            chess.STARTING_FEN, ["e2e4"]),
         ("white castling both ways",  "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1", ["e1g1"]),
@@ -1299,12 +1101,10 @@ def unit_the_legality_mask_never_hides_the_target():
         assert want == got, (f"{name}: the mask disagrees with python-chess on "
                              f"{sorted(want ^ got)}")
         assert 0 < len(got) < 60, f"{name}: {len(got)} legal moves is not a chess position"
-    # not vacuous, since if this ever reads 4,162 the mask is masking nothing and every other
-    # assertion in here passes trivially
+    # not vacuous. if this ever reads 4,162 the mask is masking
+    # nothing and every other assertion in here passes trivially
     assert m.sum(1).mean() < 60, f"the mask hides nothing: {m.sum(1).mean():.0f} moves a position"
 
-    # The union, on a record built to need it. The start position with its target at a1a8, a rook
-    # move through its own pieces, is what a decode failure looks like.
     bad = np.zeros(1, DT)
     b = chess.Board()
     ids, cast, flip = board_to_ids(b)
@@ -1315,7 +1115,6 @@ def unit_the_legality_mask_never_hides_the_target():
     out = batch_tensors(bad, N_MOVES, 100.0, legal=True)
     assert out["legal"][0, j], "batch_tensors let a target move stay masked: the run would die"
 
-    # and the loss the trainer will actually compute is finite, and lower, on that same record
     pol = torch.as_tensor(out["policy"])
     lg = torch.as_tensor(out["legal"])
     logits = torch.zeros(1, N_MOVES)
@@ -1330,17 +1129,8 @@ def unit_the_legality_mask_never_hides_the_target():
 
 
 def unit_the_rate_halves_on_the_version_boundaries():
-    """The learning rate must step exactly where the versions freeze, and a restart must find the
-    same rate without being told.
-
-    The schedule is driven by `versions_owed(hours)` with an offset, and an offset wrong by one would
-    silently leave v4 at v3's rate or skip to v5's.
-
-    It also pins what makes the schedule safe to restart. `lr_at` reads hours and nothing else, so the
-    rate comes back from the checkpoint's trained_hours rather than from a counter a crash could lose."""
     import train_av as T
 
-    # the ladder, against the table it was designed from
     want = [(10.0, 1.2e-4), (30.0, 1.2e-4), (60.0, 1.2e-4),      # v1, v2, v3 all ran flat
             (96.0, 6.0e-5), (102.7, 6.0e-5), (191.9, 6.0e-5),    # v4's window
             (192.0, 3.0e-5), (384.0, 1.5e-5), (768.0, 7.5e-6)]
@@ -1357,7 +1147,7 @@ def unit_the_rate_halves_on_the_version_boundaries():
     assert T.lr_at(0, 102.7) < T.lr_at(T.WARMUP, 102.7), "warmup was lost"
     assert abs(T.lr_at(T.WARMUP * 10, 102.7) - T.lr_at(T.WARMUP, 102.7)) < 1e-12
 
-    # and the whole thing is a function of hours, not of hidden state, so the same answer twice
+    # a function of hours, not of hidden state, so the same answer twice
     assert T.lr_at(1_720_000, 102.7) == T.lr_at(1_720_000, 102.7)
     print(f"  learning rate: flat at {T.LR:.3g} through v1-v3, "
           f"{T.lr_at(1_720_000, 102.7):.3g} in v4's window, halving at every freeze after",
@@ -1365,14 +1155,6 @@ def unit_the_rate_halves_on_the_version_boundaries():
 
 
 def unit_every_sealed_version_pins_every_setting():
-    """Every version on disk must pin every search setting, the newest included.
-
-    A version is frozen at release and never changes, and improvements go into the next version. No
-    version may be missing a key, because `apply` leaves an unnamed key at today's default, so a
-    missing key lets the next change leak backwards.
-
-    This reads the live manifest, not a fixture. A new key added to SEARCH_KEYS fails it until every
-    version is given the value it actually played with."""
     from mcts import MCTS, SEARCH_KEYS, default_search, pinned_search, versions_on_disk
 
     d = default_search()
@@ -1398,11 +1180,6 @@ def unit_every_sealed_version_pins_every_setting():
 
 
 def unit_a_version_is_sealed_the_moment_it_freezes():
-    """freeze_version must seal the version it freezes, completely, and touch no other.
-
-    This is the half of frozen-at-release that runs inside the trainer, unattended. So the real
-    function runs here, into a scratch directory, against a manifest that already holds a sealed v1
-    with vl=1.0, and freezes v2 on a toy model."""
     import os, json, tempfile, torch
     import train_av as T
     from mcts import SEARCH_KEYS, default_search
@@ -1430,10 +1207,6 @@ def unit_a_version_is_sealed_the_moment_it_freezes():
 
 
 def unit_a_mate_in_one_is_played_without_search():
-    """From v4 a mate in one is played at once, before the network is asked anything. It is sealed off
-    for v1 to v3, where the search still has to find it, so both halves are checked. On, the mate comes
-    back with zero evaluations. Off, a real search runs. A network can rank a mate very low, and
-    pondering can bury it."""
     import chess
     from mcts import MCTS
     b = chess.Board("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1")          # Ra8 is a back-rank mate
@@ -1451,10 +1224,6 @@ def unit_a_mate_in_one_is_played_without_search():
 
 
 def unit_pondered_visits_are_discounted():
-    """From v4 visits carried over from a ponder are scaled at the new root with every Q kept exactly.
-    The move is chosen by visit count, so a ponder tree arrives with its expected reply far ahead and
-    a newly found mate can lose the count. At 1.0, which v1 to v3 are sealed with, the carried tree
-    must come through untouched."""
     import chess, numpy as np
     from mcts import MCTS
     b = chess.Board()
@@ -1479,10 +1248,6 @@ def unit_pondered_visits_are_discounted():
 
 
 def unit_the_tablebase_root_plays_for_progress():
-    """From v4, in a tablebase win the root plays the move that reaches a capture or pawn move soonest.
-    Win/draw/loss alone rates every winning move equally, and v3 once shuffled its queen for sixteen
-    moves in this position (Black to make its 72nd move, where v3 played Qg8). Needs the tables, and
-    says so where they are missing."""
     import chess
     from mcts import MCTS, tablebase
     if tablebase() is None:
@@ -1499,9 +1264,7 @@ def unit_the_tablebase_root_plays_for_progress():
           f"search", flush=True)
 
 
-# ---------------------------------------------------------------- search features, v4 onwards
 def _hand_root(n, w, v2):
-    """A root with hand-set statistics and no children, for the move-choice checks."""
     import numpy as np, chess
     from mcts import Node
     r = Node(chess.Board())
@@ -1516,9 +1279,6 @@ def _hand_root(n, w, v2):
 
 
 def unit_lcb_plays_the_move_it_is_surest_of():
-    """With lcb the most visited move is not always played. A has 100 visits averaging 0.10, B has 60
-    averaging 0.30, both tight, and C has 3 visits averaging 0.90, below the floor. argmax N plays A,
-    the bound plays B, and C's lucky average never plays. Off, it is argmax N exactly."""
     from mcts import MCTS
     # values are A all 0.10, B all 0.30, C all 0.90, so V2 = n * v^2
     root = _hand_root([100, 60, 3], [10.0, 18.0, 2.7], [1.0, 5.4, 2.43])
@@ -1534,14 +1294,10 @@ def unit_lcb_plays_the_move_it_is_surest_of():
 
 
 def unit_a_virtual_mean_leaves_q_alone():
-    """Under virtual_mean a pending visit narrows U and must not move Q, and taking it back must put W
-    and N exactly where they were. A whole search under it keeps the counters balanced and the
-    in-flight arrays empty, which the proofs rely on."""
     import numpy as np, chess
     from mcts import MCTS
-    # The Q selection reads, which is not always W/N. Under q_init (v4's default) it is
-    # (q_n0*Q0 + W)/(q_n0 + N), and the pending visit adds exactly that value, so that is what must
-    # not move. Both settings are checked, so the combination v4 ships is tested.
+    # the Q selection reads is not always W/N. under q_init its (q_n0*Q0
+    # + W)/(q_n0 + N) and the pending visit adds exactly that value
     for qi in (False, True):
         t = MCTS(_det_stub(), "cpu", batch=8, cache_size=0).apply(
             {"virtual_mean": True, "q_init": qi, "root_mate": False, "tb_dtz": False})
@@ -1571,10 +1327,6 @@ def unit_a_virtual_mean_leaves_q_alone():
 
 
 def unit_a_proof_climbs_the_tree():
-    """With proofs on, a mate two moves deep is proven at the root and played, whatever the network
-    thinks. In this K+R v K position 1.Kb6 or 1.Kc7 mates next move (checked by brute force), and
-    there is no mate in one, so root_mate cannot answer it instead. Off, the root is never marked.
-    The terminal conversions are counted, so a proof that never fires fails."""
     import chess
     from mcts import MCTS
     b = chess.Board("k7/8/2K5/8/8/8/8/7R w - - 0 1")
@@ -1601,9 +1353,6 @@ def unit_a_proof_climbs_the_tree():
 
 
 def unit_the_tree_draws_at_one_hundred_plies():
-    """With draw_plies v4 draws where the harness and the arbiter do, at 100 plies without a capture or
-    pawn move, while v1 to v3 keep the seventy-five-move 150. A root at the limit is still searched,
-    since it has legal moves and a move has to come back."""
     import chess
     from mcts import MCTS, Node
     b = chess.Board("8/8/4k3/8/8/2K5/8/6R1 w - - 100 90")
@@ -1617,10 +1366,6 @@ def unit_the_tree_draws_at_one_hundred_plies():
 
 
 def unit_a_terminal_root_still_gets_a_move():
-    """The game can reach a position the previous tree marked terminal (a repetition or tablebase hit
-    met as a grandchild). The search must still return a move from it, not None, which the board
-    reads as "no move". Reproduced by marking a grandchild the way `_repeats` would, then searching
-    from it."""
     import chess
     from mcts import MCTS
     b = chess.Board()
@@ -1648,8 +1393,6 @@ def unit_a_terminal_root_still_gets_a_move():
 
 
 def unit_q_init_scores_a_move_by_its_own_value():
-    """Under q_init an unvisited edge is worth the q head's value for that move, not its parent's less
-    an urgency, and a visited one is (n0 * q0 + W) / (n0 + N)."""
     import numpy as np
     from mcts import MCTS
     root = _hand_root([4, 0, 0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0])
@@ -1667,16 +1410,6 @@ def unit_q_init_scores_a_move_by_its_own_value():
 
 
 def unit_the_fast_pick_is_the_pick():
-    """`_pick_fast` (the selection v4 and v5 play, in fewer numpy calls) must return the edge and the q
-    that `_pick` returns, bit for bit, at every node a search touches, since it is a speed change only.
-    Each pick is made both ways on the same state, in v5's search and in v4's (c1, c2, q_n0,
-    policy_temp, the explore terms and forcing set back), at batch 8 and 48, from a fresh root and from
-    a carried one (the ponder discount scales the root's N, W and V2).
-
-    On the Python descent. Under timing_fixes the compiled walk (walk.c) makes the pick itself and never
-    calls `_pick_fast`, so the picks are compared with the compiled walk held off. A second check then
-    runs the same searches through the walk and expects the same moves and the same root N and W, bit
-    for bit, with `_pick_fast` never called."""
     import numpy as np, chess
     import mcts
     from mcts import MCTS
@@ -1743,9 +1476,6 @@ def unit_the_fast_pick_is_the_pick():
 
 
 def unit_the_tablebase_respects_the_fifty_move_counter():
-    """For tb_rule50. WDL assumes a fresh fifty-move counter. KQ v K is a win at clock 0, but at clock
-    99 no mate or capture is one ply away, so the defender claims a draw, and a tree that reads the
-    counter must say 0 where one that does not says 1. Needs the tables."""
     import chess
     from mcts import MCTS, tablebase
     if tablebase() is None:
@@ -1763,22 +1493,17 @@ def unit_the_tablebase_respects_the_fifty_move_counter():
 
 
 def unit_the_tree_reads_the_head_it_is_sealed_with():
-    """v4's network carries a second policy and a second action-value head, on the square tokens.
-    Which pair the tree reads changes every prior and every leaf value, so it is sealed like the
-    rest, and a checkpoint without those heads has to fall back rather than fail."""
     import numpy as np, torch, chess
     from mcts import MCTS
     from moves import move_to_idx
 
     b = chess.Board()
     order = [move_to_idx(m, False) for m in b.legal_moves]
-    # two moves that are actually legal here, or the spikes sit on indices the softmax over legal
-    # moves never sees and the check reads whichever move happens to come first
+    # two moves that are actually legal here, or the spikes
+    # sit on indices the softmax over legal moves never sees
     i_cls, i_att = order[0], order[7]
 
     class Two(torch.nn.Module):
-        """A summary-token pair that loves one move, an attention pair that loves another."""
-
         def forward(self, ids, cast, hm, ep):
             n = ids.shape[0]
             cls_p = torch.full((n, 4162), -9.0)
@@ -1809,9 +1534,6 @@ def unit_the_tree_reads_the_head_it_is_sealed_with():
 
 
 def unit_the_clock_cannot_be_flagged_by_one_move():
-    """The allocator's one hard guarantee is that no single move may take enough of the clock to lose
-    on time, even after the search extends itself to the maximum. A move that returns nothing is also
-    a loss, so it has a floor as well."""
     from timectl import allocate, MAX_SHARE, MOVE_NOW
     bad = []
     for base, inc in ((60, 0), (180, 2), (600, 0), (900, 10)):
@@ -1819,8 +1541,8 @@ def unit_the_clock_cannot_be_flagged_by_one_move():
             for ply in (0, 20, 60, 140):
                 s = allocate(remaining, inc, ply)
                 keep = max(0.15, 0.05 * remaining)
-                # with the clock already at or under keep there is no room at all, and the only
-                # answer that is not a loss is MOVE_NOW, a deadline of now (0.0 means no deadline)
+                # with the clock at or under keep theres no room at
+                # all, the only answer thats not a loss is MOVE_NOW
                 if s * 1.6 > max(0.0, remaining - keep) + 1e-9 and s > MOVE_NOW + 1e-12:
                     bad.append(f"{base}+{inc} with {remaining}s at ply {ply}: {s:.3f}s, extended "
                                f"{1.6*s:.3f}s, leaves less than {keep:.2f}s")
@@ -1834,10 +1556,6 @@ def unit_the_clock_cannot_be_flagged_by_one_move():
 
 
 def unit_one_minute_sudden_death_searches_on_its_own_price():
-    """With tm_short_sudden (v6 only) a no-increment game that started at a minute or less is planned at
-    the tree's network price instead of NET_SUDDEN, so 1+0 searches instead of playing every move on one
-    visit. Nothing else moves. 2+0, an increment, a game first seen after its start (a 3+0 whose clocks
-    have fallen under a minute) and a version sealed with 0 are all planned exactly as before."""
     import types
     import chess
     import uci
@@ -1866,9 +1584,6 @@ def unit_one_minute_sudden_death_searches_on_its_own_price():
 
 
 def unit_a_close_decision_buys_more_time():
-    """Think longer when it matters, meaning the top two moves are too close to separate. Settled means
-    ahead on both value and visits, because either alone is the weaker signal, and a settled root
-    must not extend."""
     import numpy as np
     from mcts import MCTS
     t = MCTS(_det_stub(), "cpu").apply({"tm_margin": 0.05})
@@ -1883,10 +1598,6 @@ def unit_a_close_decision_buys_more_time():
 
 
 def unit_the_book_plays_master_moves_and_nothing_else():
-    """The book answers before the tree, only inside its depth, only with a legal move, and only when it
-    is switched on. It is sealed off in every released version, since a book is TWIC's strength and
-    not the network's, so a ladder row that used one would measure the wrong thing. A book entry for a
-    position that cannot occur must never reach the board."""
     import json, tempfile, chess, chess.polyglot
     import book
     from mcts import MCTS
@@ -1932,20 +1643,11 @@ def unit_the_book_plays_master_moves_and_nothing_else():
 
 
 def unit_a_collision_does_not_walk_the_same_path_again():
-    """With `collide` off, a walk that reaches a leaf another walk is waiting on unwinds and the next
-    walk takes the identical path, because `_pick` is argmax with nothing random in it. With it on the
-    virtual loss stays, so the next walk goes elsewhere and the batch fills, and the walks that
-    collided are backed up with the leaf's real value when it arrives. It is a search change, so it is
-    sealed off through v4.
-
-    It is not a free speedup. A collided walk counts as a visit, so the same budget buys fewer network
-    evaluations. Under a clock that is the right trade, at a fixed visit count it may not be.
-    """
     import chess
     from mcts import MCTS
 
-    # A narrow tree and a full batch, because that is where collisions happen. At batch 8 this
-    # position produces none and the test would pass without testing.
+    # a narrow tree and a full batch, thats where collisions happen. at batch 8
+    # this position produces none and the test would pass without testing
     b = chess.Board("8/8/4k3/8/4K3/8/4P3/8 w - - 0 1")
     seen = {}
     for on in (False, True):
@@ -1966,14 +1668,6 @@ def unit_a_collision_does_not_walk_the_same_path_again():
 
 
 def unit_a_held_collision_is_given_back():
-    """collide 2 holds a collided walk's virtual visit while the batch gathers, so the next walk goes
-    elsewhere, and gives it back when the batch returns. It is how lc0 treats a collision, and it
-    exists for virtual_mean, where a pending visit barely discourages its path, so the first
-    collision comes early and every walk after it repeats it until the try cap.
-
-    Three things must hold. Every visit asked for is a real visit and so an evaluation, not a
-    duplicate (collide 1 counted collided walks as visits and lost 69 Elo doing it). Nothing is left
-    in flight anywhere in the tree. And the batches fill, or the mode does nothing."""
     import chess
     from mcts import MCTS
 
@@ -1982,7 +1676,7 @@ def unit_a_held_collision_is_given_back():
     for mode in (0, 2):
         t = MCTS(_det_stub(), "cpu", batch=48, cache_size=0).apply(
             {"collide": mode, "virtual_mean": True, "root_mate": False, "tb_dtz": False})
-        t.use_tb = False                      # code, not a sealed setting, and this is an ending
+        t.use_tb = False
         mv, info = t.search(b.copy(), visits=200, reuse=False)
         assert info["visits"] == 200, f"collide={mode} spent {info['visits']} of 200"
         assert mv in b.legal_moves, f"collide={mode} played an illegal move"
@@ -1994,7 +1688,6 @@ def unit_a_held_collision_is_given_back():
                 f_left += float(abs(n.F).sum())
                 x_left = max(x_left, float(abs(n.X).max()))
                 stack.extend(k for k in n.kids if k is not None)
-        # counts exactly zero, while the pending value is float32 and rounds to about 1e-6
         assert f_left == 0 and x_left < 1e-4,             f"collide={mode} left {f_left:.0f} visits and {x_left:.2g} of value in flight"
         seen[mode] = (t.stats["batches"], t.stats["evals"], t.stats["collisions"])
     assert seen[0][2] > 50, f"the position produced {seen[0][2]} collisions, so this test is "                             f"not testing anything"
@@ -2006,11 +1699,6 @@ def unit_a_held_collision_is_given_back():
 
 
 def unit_a_node_ceiling_holds_the_tree():
-    """max_nodes is the memory ceiling pondering runs under (uci.py, 12 GB by default) in place of a
-    visit cap. Three things must hold. The bound it reads, tree_nodes(), is never below the nodes a
-    walk of the tree counts, so the ceiling can only err low. A search asked for far more visits than
-    the ceiling allows stops at it and says so. And a carried tree, whose root the ponder discount
-    has scaled down to a quarter, is held to the ceiling too, which the root's own count would not do."""
     import chess
     from mcts import MCTS
 
@@ -2035,7 +1723,6 @@ def unit_a_node_ceiling_holds_the_tree():
     assert n <= 600, f"the ceiling was 600 nodes and the tree holds {n}"
     assert t.tree_nodes() >= n, f"the bound {t.tree_nodes()} is below the {n} nodes walked"
     assert n >= 500, f"the ceiling stopped the tree at {n} of 600 nodes, far too early"
-    # the same position again, with the tree carried, its root discounted, and the ceiling raised
     before = t.stats["discounted"]
     _, info2 = t.search(b.copy(), visits=100_000, reuse=True, max_nodes=900)
     n2 = walk(t.root)
@@ -2047,15 +1734,6 @@ def unit_a_node_ceiling_holds_the_tree():
 
 
 def unit_a_cached_pass_is_not_a_saturated_tree():
-    """The collection loop stops when 192 descents in a row produce no leaf. That guard is for a tree
-    it cannot descend, where every walk collides and unwinds, and must not stop a search whose leaves
-    the eval cache has already answered (a position searched twice in one process, as after a
-    take-back on the board). It changes which move comes back, so it is sealed (cache_progress), with
-    v1 to v3 keeping the old reading and v4 getting the new one.
-
-    The terminal case must still stop. Once the root is proven, every walk ends at a solved node and
-    produces no leaf either. The two are told apart by whether the cache answered anything.
-    """
     import chess
     from mcts import MCTS
 
@@ -2077,13 +1755,6 @@ def unit_a_cached_pass_is_not_a_saturated_tree():
 
 
 def unit_its_own_openings_vary_without_playing_a_worse_move():
-    """open_temp samples the opening from the tree's own visit counts, so two games from the start
-    position are not the same game, and it still cannot be talked into a move the search rates worse.
-
-    The exponent is 1/temp, so a temperature below one sharpens (0.3 or 0.6 gives near identical
-    games). 1.0 is visit-proportional and anything above it flattens. A bare visit floor alone can let
-    a barely visited move with a lucky average through, and the value margin is what stops that.
-    """
     import types
     import numpy as np
     from mcts import MCTS
@@ -2100,13 +1771,11 @@ def unit_its_own_openings_vary_without_playing_a_worse_move():
     drawn = {names[t._sample_opening(root, 0)] for _ in range(200)}
     assert drawn == {"leader", "second"}, f"sampled {drawn}"
 
-    # the cold limit is the move it would have played anyway, and it gets there without
-    # overflowing, since N^(1/temp) at a small temperature is inf and inf/inf is NaN
+    # the cold limit is the move it would have played anyway, reached without
+    # overflow. N^(1/temp) at a small temperature is inf and inf/inf is NaN
     t.open_temp = 1e-3
     assert all(t._sample_opening(root, 0) == 0 for _ in range(5)), "a cold draw left the leader"
 
-    # the move it was going to play is always in its own draw, even when the floor excludes it,
-    # since with lcb on `best` is not argmax N
     t.open_temp = 2.0
     thin = types.SimpleNamespace(moves=names, N=np.array([600.0, 200.0, 3.0, 150.0]),
                                  W=np.array([0.0, -4.0, 0.6, -30.0]))
@@ -2117,8 +1786,6 @@ def unit_its_own_openings_vary_without_playing_a_worse_move():
 
 
 def unit_the_root_check_spends_the_same_budget():
-    """root_check holds back a share of the visits. Triggered or not, the move is made with the budget
-    it was given, and a forced line is released before the next search."""
     import chess
     from mcts import MCTS
     b = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
@@ -2198,9 +1865,8 @@ if __name__ == "__main__":
                 # live labelling queue
                 "GAMES": os.path.join(HERE, "selftest_games"),
                 "LABEL_QUEUE": os.path.join(HERE, "selftest_games", "positions.txt")})
-    # Reap any stray from a previous run first. The teardown below is a `finally`, which does not run
-    # when the suite's own process is killed, so an interrupted run can leave a board holding this port
-    # and a copy of the model on the GPU, and the next run would fail to bind.
+    # reap any stray from a previous run first. the finally below doesnt run when
+    # the suite is killed, so an interrupted run can leave a board holding this port
     reap_strays(PORT)
     log = open(os.path.join(HERE, "selftest_server.log"), "w", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "play_web.py"), str(PORT)],
@@ -2240,8 +1906,7 @@ if __name__ == "__main__":
             proc.kill()
 
     log.close()
-    # The server's own output, always, not only on a failure to start. A handler that raises
-    # prints there and nowhere else, and the client only sees a missing key.
+    # the servers own output, always. a handler that raises prints there and nowhere else
     said = open(os.path.join(HERE, "selftest_server.log"), encoding="utf-8").read()
     complaints = [l for l in said.splitlines() if "failed:" in l or "Traceback" in l]
     if complaints:

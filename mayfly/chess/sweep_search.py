@@ -1,14 +1,3 @@
-r"""sweep_search grids c_puct, virtual loss and FPU, scored on agreement with Stockfish and on collisions.
-
-Q spans about +-0.05 in this model while U at 100 visits is around 0.3, so c_puct decides whether the
-search uses its own evaluations at all. Collisions are high even though most leaves sit at ply 2 or
-deeper, and virtual loss is what spreads the descents. The two interact, so they are swept together.
-FPU sets what an unvisited move is worth, which decides whether an unvisited sibling wins the race
-against a visited move's penalty. Stockfish's move for each position is computed once and reused.
-
-  python chess/sweep_search.py [POSITIONS] [VISITS]
-  env: SF_MS=300  VERSION=mayfly_v1.pt  PGN (default paths.under("twic"))  CPUCTS  VLS  FPUS
-"""
 import os, sys, glob, random, itertools, time
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

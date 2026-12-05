@@ -1,12 +1,3 @@
-"""
-sf_time_ladder is sf_match with a separate thinking time for each engine, to price extra time in Elo.
-
-Openings are corpus positions with an edge of about one pawn, each played twice with colours swapped.
-Engine A thinks MS_PER_MOVE and engine B thinks MS_B.
-
-  python chess/sf_time_ladder.py [GAMES] [MS_PER_MOVE]
-  env: A=<path to engine A, default stockfish on PATH>  B=<path to engine B>  MS_B  EDGE_LO=80  EDGE_HI=110
-"""
 import os, sys, json, glob, math, random, time, itertools
 import chess, chess.engine
 
@@ -21,7 +12,6 @@ MAX_MOVES = 160
 
 
 def book(n):
-    """Positions with about a one pawn edge, from the labelled corpus."""
     rng = random.Random(5)
     files = sorted(glob.glob(os.path.join(HERE, "rich", "*.jsonl")))
     rng.shuffle(files)
@@ -44,7 +34,6 @@ def book(n):
 
 
 def play2(white, black, fen, ms_w, ms_b):
-    """Each side gets its own thinking time, which is how you price a time ladder."""
     b = chess.Board(fen)
     while not b.is_game_over(claim_draw=True) and b.fullmove_number < MAX_MOVES:
         eng, ms = (white, ms_w) if b.turn == chess.WHITE else (black, ms_b)

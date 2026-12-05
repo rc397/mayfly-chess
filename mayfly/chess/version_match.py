@@ -1,14 +1,3 @@
-r"""version_match plays two frozen versions against each other with the real tree and reports Elo.
-
-The search is deterministic, so from one position the two versions would play the same game every time.
-Each pair of games starts from a real position eight to fourteen plies into a master game, played once
-with each colour. A game that reaches the ply cap is adjudicated by Stockfish rather than called a draw.
-Elo comes with a 95% interval from the standard error of the score, about plus or minus 90 Elo at 60
-games.
-
-  python chess/version_match.py [GAMES] [VISITS]
-  env: A=mayfly_v1.pt  B=mayfly_v2.pt  SF_MS=200  MAX_PLIES=200
-"""
 import os, sys, glob, random, math, time
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -21,7 +10,6 @@ A_NAME = E("A", "mayfly_v1.pt")
 B_NAME = E("B", "mayfly_v2.pt")
 SF_MS = int(E("SF_MS", 200))
 MAX_PLIES = int(E("MAX_PLIES", 200))
-# openings from chess/twic if it is there, else from the data root
 PGN_DIR = E("PGN", os.path.join(HERE, "twic") if os.path.isdir(os.path.join(HERE, "twic"))
             else paths.under("twic"))
 
@@ -84,7 +72,6 @@ if __name__ == "__main__":
     eng.configure({"Threads": 4, "Hash": 512})
 
     def adjudicate(board):
-        """Stockfish's verdict from WHITE's point of view, as a score in {0, 0.5, 1}."""
         try:
             info = eng.analyse(board, chess.engine.Limit(time=SF_MS / 1000.0))
             cp = info["score"].white().score(mate_score=10000)
@@ -95,7 +82,6 @@ if __name__ == "__main__":
         return 1.0 if cp > 300 else (0.0 if cp < -300 else 0.5)
 
     def play(white_model, black_model, fen, white_is_a=True):
-        """One game. Returns White's score and the number of plies."""
         board = chess.Board(fen)
         # each side plays with the search its own version was frozen with
         trees = {chess.WHITE: MCTS(white_model, dev, batch=48, cache_size=20000).apply(

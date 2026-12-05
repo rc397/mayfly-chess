@@ -1,21 +1,3 @@
-"""Release gate on a short clock, MayFly against Stockfish with both sides on the same game clock.
-
-The other gate criterion is the ladder at 6,400 visits (ladder_climb.py). Here MayFly runs as the
-real engine through uci.py, so its own time manager spends the clock, with NET_OVERHEAD=0.02 since
-the game is local. No pondering. Stockfish uses the ladder's settings (Threads 2, Hash 256, Skill
-Level under 100, UCI_Elo from 100) and manages its own clock. The trainer stands aside while the gate
-plays (aside.py), so the search has the GPU to itself.
-
-Each side's time is its measured wall time per move, the increment is added after each move, and a
-side whose clock runs out loses (a draw if the other side cannot mate). The twelve openings from
-elo_vs_sf.py are played from both sides. Like ladder_climb.py it climbs one level at a time and stops
-at the first level scored under STOP. Games are logged to <OUT>/clock_gate_<version>_<tc>.games.jsonl
-so a re-run resumes, and each finished level adds a row to <OUT>/clock_gate_<version>.jsonl.
-
-    python chess/clock_gate.py
-    env VERSION=mayfly_v4.pt, VERSION_DIR (a candidate's folder), TC=60+1, LEVELS=5,...,20,
-        GAMES=24, STOP=0.5, OUT, MAX_PLIES=240
-"""
 import json
 import os
 import sys
@@ -42,17 +24,13 @@ MAX_PLIES = int(E("MAX_PLIES", 240))
 NAME = VERSION.replace(".pt", "")
 GAMES_PATH = os.path.join(OUT, f"clock_gate_{NAME}_{TC.replace('+', 'p')}.games.jsonl")
 CELLS_PATH = os.path.join(OUT, f"clock_gate_{NAME}.jsonl")
-# The gate holds the main run's aside flag while it plays, so the trainer waits between steps and
-# resumes within seconds of the gate ending or dying. The flag lives in the main run's checkpoint
-# folder, which a candidate's snapshot folder does not know, hence MAIN_CKPT_DIR. GATE_ASIDE=0 plays
-# beside training instead.
+# the gate holds the main runs aside flag while it plays, so the trainer waits between steps
 GATE_ASIDE = E("GATE_ASIDE", "1") == "1"
 ASIDE_PATH = E("ASIDE_FILE", os.path.join(E("MAIN_CKPT_DIR", paths.under("ckpt")), "gate_aside.flag"))
 
 
-# python-chess keeps an engine on a non-daemon thread until the engine exits, so an uncaught
-# exception would leave the interpreter waiting forever. Every engine opened here is killed as
-# shutdown begins.
+# python-chess keeps an engine on a non-daemon thread, so an uncaught exception
+# would leave the interpreter waiting forever. kill every engine at shutdown
 def _kill(engine):
     try:
         engine.transport.kill()
@@ -61,7 +39,6 @@ def _kill(engine):
 
 
 def played(level):
-    """The games already on file for this level, as {game index: row}."""
     got = {}
     if os.path.exists(GAMES_PATH):
         for line in open(GAMES_PATH, encoding="utf-8"):
@@ -79,8 +56,8 @@ def mayfly():
     env.pop("LOG", None)
     eng = chess.engine.SimpleEngine.popen_uci([sys.executable, os.path.join(HERE, "uci.py")],
                                               env=env, cwd=HERE, timeout=180)
-    # Load the network before any clock runs. uci.py answers isready at once, but go waits for the
-    # warm-up, so one throwaway move on one visit returns only once the network is loaded and warm.
+    # load the net before any clock runs. go waits for the warm-up,
+    # so one throwaway move returns only once its loaded
 
     threading._register_atexit(lambda e=eng: _kill(e))
     eng.ping()

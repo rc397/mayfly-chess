@@ -1,11 +1,3 @@
-"""Evaluate the multi-head ChessNet in ckpt_chess_net.pt with Stockfish as the judge.
-
-The net picks moves with its policy head, masked to legal moves, and opens from the repertoire book
-(repertoire.book_move). Reports the legal-move rate, top-1 agreement with Stockfish, average
-centipawn loss against Stockfish's best move, and results against Stockfish at Skill 0.
-
-    python chess/chess_net_eval.py [N_POS=300] [N_GAMES=10]
-"""
 import os, sys, random
 import torch, chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -30,7 +22,6 @@ def sf_eval(board):
     info = eng.analyse(board, chess.engine.Limit(depth=10))
     return info["pv"][0], info["score"].pov(board.turn).score(mate_score=100000)
 
-# legal rate, top-1 and centipawn loss on fresh positions
 legal = match = cploss = n_cp = 0
 b = chess.Board(); seen = 0
 while seen < N_POS:
@@ -49,7 +40,6 @@ while seen < N_POS:
 print(f"legal {legal/N_POS:.1%} | top-1 vs SF {match/N_POS:.1%} | avg centipawn loss "
       f"{cploss/max(1,n_cp):.0f}cp  (n={N_POS})", flush=True)
 
-# games against Stockfish Skill 0, opening from the repertoire book
 eng.configure({"Skill Level": 0})
 w = d = l = 0; op = []
 for g in range(N_GAMES):

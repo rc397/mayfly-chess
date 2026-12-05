@@ -1,8 +1,3 @@
-"""The graphics cards Windows reports, in DXGI's order, which is the device number DirectML uses. No packages: ctypes
-calls CreateDXGIFactory1 and EnumAdapters1 the way a C program would.
-
-  python chess/volunteer/gpus.py
-"""
 import ctypes
 from ctypes import wintypes
 
@@ -36,7 +31,6 @@ def _method(obj, index, restype, *argtypes):
 
 
 def list_gpus():
-    """[{"index", "name", "vendor", "vram_gb"}] for the real cards (software renderers left out)."""
     factory = ctypes.c_void_p()
     if ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(IID_FACTORY1), ctypes.byref(factory)) != 0:
         return []
@@ -48,7 +42,7 @@ def list_gpus():
             adapter = ctypes.c_void_p()
             try:
                 enum1(factory, i, ctypes.byref(adapter))
-            except OSError:                   # DXGI_ERROR_NOT_FOUND: no more adapters
+            except OSError:                   # DXGI_ERROR_NOT_FOUND, no more adapters
                 break
             desc = DXGI_ADAPTER_DESC1()
             _method(adapter, 10, ctypes.HRESULT, ctypes.POINTER(DXGI_ADAPTER_DESC1))(adapter, ctypes.byref(desc))

@@ -1,12 +1,3 @@
-"""Where a search visit's time goes, with the compiled pick. Only writes one results file.
-
-Runs v4's sealed search on v4's weights, 9 positions at 1,600 visits, then today's defaults at 400 visits.
-For each it reports the plain rate, then exclusive phase timers. Then cProfile over three v4 searches,
-then the network on its own (fp32 weights under autocast, then FAST_EVAL with a CUDA graph for
-reference, on a separate copy of the network loaded last).
-
-  env: P_OUT=<data>/profile_results.txt  P_CODE=chess/  P_SUITE=<P_CODE>/blunder_suite.json
-       P_VB=1600  P_VS=400  P_NP=9  P_LIMIT=900"""
 import collections, cProfile, faulthandler, io, json, os, pstats, statistics, subprocess, sys, time, traceback
 
 E = os.environ.get
@@ -49,7 +40,6 @@ FENS = [p["fen"] for p in json.load(open(SUITE))[:8]]
 FENS.append(chess.STARTING_FEN)
 FENS = FENS[-NP:]
 
-# ---------------------------------------------------------------- exclusive timers
 EXCL, INCL, CNT = collections.defaultdict(float), collections.defaultdict(float), collections.Counter()
 STACK, ON, DEPTH = [], [False], []
 ORIG = []
@@ -146,7 +136,6 @@ V4 = pinned_search("mayfly_v4.pt")
 w = MCTS(m, device="cuda", visits=64); w.apply(V4); w.open_temp = 0.0
 w.search(chess.Board(FENS[0]), visits=64, reuse=False)          # warm the GPU
 
-# ---------------------------------------------------------------- v4 at 1,600
 done, secs, st, _ = run(m, V4, VB, FENS)
 log(f"v4 seal, 1,600 visits, timers off: {done / secs:.1f} visits/s ({secs:.2f} s)")
 reset(); ON[0] = True
@@ -154,7 +143,6 @@ done, secs, st, last_v4 = run(m, V4, VB, FENS)
 ON[0] = False
 table("v4 seal, 1,600 visits", done, secs, st)
 
-# ---------------------------------------------------------------- the defaults at 400
 done, secs, st, _ = run(m, None, VS, FENS)
 log(f"v5 defaults, 400 visits, timers off: {done / secs:.1f} visits/s ({secs:.2f} s)")
 reset(); ON[0] = True
@@ -162,7 +150,6 @@ done, secs, st, _ = run(m, None, VS, FENS)
 ON[0] = False
 table("v5 defaults, 400 visits", done, secs, st)
 
-# ---------------------------------------------------------------- cProfile, v4
 unpatch()
 pr = cProfile.Profile()
 pr.enable()
@@ -175,7 +162,6 @@ log(f"== cProfile, v4 seal, 3 positions at 1,600 ({done:.0f} visits in {secs:.2f
 log("\n".join(l for l in s.getvalue().splitlines() if l.strip())[:9000])
 log()
 
-# ---------------------------------------------------------------- the network alone
 nodes, seen, q = [], set(), [last_v4.root]
 while q and len(nodes) < 128:
     nd = q.pop(0)

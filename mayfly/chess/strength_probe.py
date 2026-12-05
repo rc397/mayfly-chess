@@ -1,27 +1,3 @@
-r"""strength_probe measures the network's strength by what its moves do, not by agreement with the teacher.
-
-Everything here plays the bare network with no search, the policy head's top legal move with the head and
-castling rule the version is sealed with (as mcts.policy_move and the ladder do). Three measures.
-
-  regret    3,000 held-out route 1 positions (MayFly's own self-play) where Stockfish scored every legal move.
-            Reports the mean win probability the network's move gives up against the best move, how often it
-            gives up 15 points or more (a blunder by Lichess's definition), and how often it plays a best move.
-            The action-value head's own pick is reported too.
-  puzzles   Lichess puzzle rating on 2,503 settled puzzles (100 per 100-point band), fitted as in
-            lichess_puzzles.py.
-  games     Score against full-strength Stockfish at a fixed node count. Skill Level and UCI_Elo make Stockfish
-            blunder at random, and fixed nodes keep the opponent the same however busy the machine is. 50
-            openings from both sides, at most 400 plies, then Stockfish adjudicates at 300 cp. The Elo gap is
-            only against that opponent.
-
-About five minutes per checkpoint on a 16 GB GPU. The live checkpoint is skipped if it has not moved since its
-last row.
-
-  python chess/strength_probe.py build_regret          build the held-out positions (once)
-  python chess/strength_probe.py score [CKPT ...]      append a row per checkpoint to SP_OUT (default live)
-  env: SP_NODES=1000,4000  SP_GAMES=100  SP_WORKERS=16  SP_SKIP=regret,puzzles,games
-       SP_MIN_FREE_GB=2.5  SP_PUZZLES  SP_REGRET  SP_OUT  SP_LIVE  SP_DEVICE  SHARDS
-"""
 import glob
 import json
 import math
@@ -53,10 +29,7 @@ POSITIONS = int(E("SP_POSITIONS", 3000))
 MIN_FREE_GB = float(E("SP_MIN_FREE_GB", 2.5))
 
 
-# ---------------------------------------------------------------------------------------------- checkpoints
 def load_any(path, dev):
-    """Load any MayFly checkpoint (version file, trainer checkpoint, cooled export) as an eval-mode ChessNet.
-    Loads on the CPU first since the trainer's file also holds the optimizer state."""
     import torch
     from chess_net import ChessNet
     from mcts import versions_on_disk
@@ -91,7 +64,6 @@ def load_any(path, dev):
 
 
 def seal_for(path, meta):
-    """Policy head and castling rule from the version's seal. Unreleased checkpoints use v5's, cls and king."""
     from mcts import pinned_search
     s = pinned_search(os.path.basename(path), VDIR) if meta.get("version") else {}
     return {"policy_head": s.get("policy_head", "cls"), "castle_prior": s.get("castle_prior", "king")}
@@ -105,10 +77,7 @@ def label_for(path, meta):
     return known.get(b) or f"{os.path.basename(os.path.dirname(path))}/{b}"
 
 
-# --------------------------------------------------------------------------------------------------- regret
 def legal_count(ids, cast, ep):
-    """Number of legal moves for a position in the network's encoding (side to move shown as White).
-    Mirroring a position doesn't change its legal moves, so the board is rebuilt in that frame."""
     import chess
     b = chess.Board(None)
     b.turn = chess.WHITE
@@ -124,12 +93,6 @@ def legal_count(ids, cast, ep):
 
 
 def build_regret():
-    """Collect held-out route 1 positions where Stockfish scored every legal move.
-
-    Uses the trainer's own split (hash of the position), so none of these were trained on. About half of route 1
-    comes from the Kaggle labeller's top lines (5 or 10 moves plus MayFly's own), where the network's pick among
-    the scored moves is always decent, so only positions with every legal move scored are kept. ChessBench's shards
-    were shuffled when packed and only have about two moves per position, so they're not used."""
     from data_av import board_hash_av
     from pack_av import DT_AV, batch_tensors_av
     keep, hashes = [], []
@@ -174,7 +137,6 @@ def build_regret():
 
 
 def regret(model, seal, dev):
-    """Mean win probability given up by the policy's move, blunder rate and best-move rate, and the same for the q head."""
     import torch
     d = np.load(REGRET)
     pk = "policy_att" if seal["policy_head"] == "att" else "policy"
@@ -204,10 +166,7 @@ def regret(model, seal, dev):
     return {"dp": res}
 
 
-# -------------------------------------------------------------------------------------------------- puzzles
 def puzzles(model, seal, dev):
-    """Puzzle rating, solving with lichess_puzzles.py's rule (each solution move in turn, or any mate in one).
-    64 puzzles run at once through NetServer."""
     import chess
     from lichess_puzzles import fit, LO
     suite = json.load(open(PUZZLES, encoding="utf-8"))["puzzles"]
@@ -254,11 +213,7 @@ def puzzles(model, seal, dev):
             "bound": bound, "seconds": round(time.time() - t0)}
 
 
-# ---------------------------------------------------------------------------------------------------- games
 class NetServer:
-    """Batches the bare network's moves for many threads. Each thread asks for a move and waits, and one thread runs
-    every waiting position through the network together. Same moves as policy_move (checked on 418 positions)."""
-
     def __init__(self, model, dev, seal):
         self.model, self.dev, self.seal, self.q = model, dev, seal, queue.Queue()
         threading.Thread(target=self._serve, daemon=True).start()
@@ -308,14 +263,11 @@ class NetServer:
 
 
 def elo(p, n):
-    """Elo difference for score p over n games, clamped so a clean sweep stays finite."""
     p = min(max(p, 0.5 / n), 1 - 0.5 / n)
     return 400 * math.log10(p / (1 - p))
 
 
 def games(model, seal, dev):
-    """Games against Stockfish at each node count in NODES. One Stockfish (1 thread, hash cleared each game) per
-    worker thread, and the network is shared through NetServer."""
     import chess
     import chess.engine
     book = [(o["name"], o["fen"]) for o in json.load(open(os.path.join(HERE, "round_robin_book.json"),
@@ -379,9 +331,7 @@ def games(model, seal, dev):
     return res
 
 
-# ---------------------------------------------------------------------------------------------------- score
 def measured(label):
-    """Iterations already measured under this label."""
     try:
         return {json.loads(l).get("iter") for l in open(OUT, encoding="utf-8")
                 if l.strip() and json.loads(l).get("label") == label}
@@ -393,9 +343,8 @@ def score(paths):
     import torch
     dev = E("SP_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
     if dev == "cuda":
-        # Don't squeeze onto a full card. Past its memory Windows spills into system RAM and slows everything
-        # else on it. nvidia-smi's dedicated memory is the number that matters, since torch's mem_get_info can
-        # report far more free memory than there is.
+        # dont squeeze onto a full card. past its memory windows
+        # spills into system RAM and slows everything else on it
         try:
             import subprocess
             used, total = (float(x) for x in subprocess.run(

@@ -1,11 +1,3 @@
-"""Compare the tropical and transformer networks by playing games, policy only with no search.
-
-Plays the two architectures head to head with colours alternating, then each against Stockfish at
-capped skill levels. Scores are converted to Elo differences with the logistic formula. A small
-number of games gives a wide interval, so the game count is printed too.
-
-    python chess/chess_strength.py [GAMES=40] [SF_SKILL=0,2] [SF_TIME=0.05]
-"""
 import os, sys, math, json, time, random
 import torch, chess, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -21,8 +13,6 @@ SF = open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
 
 
 def tuned_cfg(arch):
-    """The configuration the convergence run actually used. The checkpoint only records d, layers
-    and H, so anything the sweep tuned has to come back from the sweep's own record."""
     p = os.path.join(HERE, f"sweep_{arch}.json")
     if not os.path.exists(p):
         return {}
@@ -50,15 +40,14 @@ def load(path):
         nhead = int(tuned.get("NHEAD", 0)) or max(4, d // 64)
         m = ChessNet(d=d, nhead=nhead, layers=L, dim_ff=dim_ff)
         name = f"CONTROL({d}x{L} nhead{nhead} ff{dim_ff})"
-    # strict, since temperature and head count do not change tensor shapes and a wrong config
-    # would otherwise load silently
+    # strict, temperature and head count dont change tensor
+    # shapes so a wrong config would load silently
     m.load_state_dict(sd, strict=True); m.to(device).eval()
     print(f"loaded {name}  <- {os.path.basename(path)}", flush=True)
     return m, name, ck.get("val", {})
 
 
 def elo(score, n):
-    """Logistic Elo difference from a score fraction, clipped so a clean sweep is not infinite."""
     s = min(max(score, 0.5 / (n + 1)), 1 - 0.5 / (n + 1))
     return -400.0 * math.log10(1.0 / s - 1.0)
 

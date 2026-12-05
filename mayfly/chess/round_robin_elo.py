@@ -1,13 +1,3 @@
-r"""round_robin_elo puts every round robin player on one Elo scale with error bars.
-
-It reads each pairing's game log (round_robin.py writes one line a game, so pairings in progress count too)
-and fits the Elo model by maximum likelihood, where player i expects 1 / (1 + 10^((Rj - Ri) / 400)) a game
-against player j. ANCHOR is fixed at zero. The 95% intervals come from refitting on games resampled within
-each pairing. Only games played under PROTOCOL count (round_robin.py's own by default), so games from
-another book or rule set stay out.
-
-  python chess/round_robin_elo.py [folder]      env ANCHOR (v1_0)  BOOT (200)  PROTOCOL (round_robin.PROTOCOL)
-"""
 import glob
 import json
 import os
@@ -26,7 +16,6 @@ PROTOCOL = os.environ.get("PROTOCOL") or __import__("round_robin").PROTOCOL
 
 
 def load(folder):
-    """{(a, b): [A's score in each game]} from the pairings' game logs (file names a__b.jsonl), PROTOCOL's only."""
     games = defaultdict(list)
     for path in glob.glob(os.path.join(folder, "*__*.jsonl")):
         a, b = os.path.basename(path)[:-len(".jsonl")].split("__")
@@ -48,11 +37,6 @@ PRIOR_SD = 10000.0
 
 
 def fit(players, pairs, tol=1e-6, max_steps=100):
-    """Maximum-likelihood ratings for {(a, b): (points for a, games)}, the anchor at 0.
-
-    Newton's method run to convergence. A fixed number of gradient steps stopped short when players were far
-    apart, which put the bootstrap intervals below their own estimates. A wide Gaussian prior (PRIOR_SD Elo)
-    keeps a player who has won every game finite and barely moves anyone else."""
     idx = {p: k for k, p in enumerate(players)}
     m = len(players)
     anchor = idx.get(ANCHOR)

@@ -1,14 +1,3 @@
-"""Check on the real network that the search keys tm_catchup, r50_damp and root_temp do what they say.
-
-    python check_research_keys.py [version.pt]
-
-1. Off is a no-op. v4's sealed search with tm_catchup 0, r50_damp 0 and root_temp 1 plays the same
-   move and visit counts both times.
-2. r50_damp shrinks a leaf's value toward the draw as the fifty-move counter climbs.
-3. root_temp flattens the root's priors once, and a second search on the same root does not
-   flatten them again.
-4. tm_catchup stops a clock search early when the leader cannot be caught, and says so in stop.
-"""
 import os
 import sys
 import time
@@ -51,7 +40,7 @@ def main():
     name = sys.argv[1] if len(sys.argv) > 1 else "mayfly_v4.pt"
     model = load(name)
     ok = True
-    # 1. off is a no-op, the new keys at their sealed values give the same search twice
+    # off is a no-op, the new keys at their sealed values give the same search twice
     fen = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"
     a = tree(model, name)
     mv_a, ia = a.search(chess.Board(fen), visits=400, reuse=False)
@@ -62,7 +51,7 @@ def main():
     same = mv_a == mv_b and ia["top"] == ib["top"]
     print(f"1. sealed v4 with the new keys off: {mv_a.uci()} both times, identical top-5: {same}")
     ok &= same
-    # 2. r50 damping on a quiet rook ending with the counter at 80
+    # r50 damping on a quiet rook ending with the counter at 80
     fen2 = "8/5k2/8/3R4/8/2K5/8/6r1 w - - 80 120"
     t0 = tree(model, name)
     t1 = tree(model, name, r50_damp=1.0)
@@ -72,7 +61,7 @@ def main():
     shrink = abs(v1) <= abs(v0) * (1 - 80 / 199) + 1e-4
     print(f"2. r50_damp 1.0 at counter 80: root value {v0:+.4f} -> {v1:+.4f}, shrunk by the rate: {shrink}")
     ok &= shrink
-    # 3. root temperature applied once
+    # root temperature applied once
     t2 = tree(model, name, root_temp=1.5)
     t2.search(chess.Board(fen), visits=64, reuse=False)
     p1 = t2.root.P.copy()
@@ -85,7 +74,7 @@ def main():
     print(f"3. root_temp 1.5: top prior {t3.root.P.max():.3f} -> {p1.max():.3f} (flatter: {flatter}), "
           f"unchanged by a second search on the same root: {once}")
     ok &= flatter and once
-    # 4. catch-up stop in an obvious recapture under a 6 s budget
+    # catch-up stop in an obvious recapture under a 6 s budget
     fen4 = "rnb1kbnr/pppp1ppp/8/4p3/4P1q1/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"   # unused, overwritten below
     fen4 = "rnbqkbnr/ppp2ppp/8/3pp3/4P3/5Q2/PPPP1PPP/RNB1KBNR w KQkq - 0 3"
     b4 = chess.Board("r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/8/PPP2PPP/RNBQKBNR b KQkq - 0 3")

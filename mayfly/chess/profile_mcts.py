@@ -1,22 +1,3 @@
-r"""Where the time in a search goes.
-
-Runs cProfile over real searches on real positions and rolls the per-function numbers up into
-buckets.
-
-  selection   walking down the tree, _select and _descend
-  expansion   making a node, with legal move generation, the board copy and attaching priors
-  network     the forward pass, which synchronises on .cpu() so GPU wait lands here
-  backup      pushing the value back up and undoing virtual loss
-  adapter     the opponent model's delta, if a game is running
-  tablebase   syzygy probes
-
-cProfile adds overhead to every call, so the absolute numbers are inflated and the ratios are what
-matter. A wall clock run with the profiler off is printed alongside for scale.
-
-  python chess/profile_mcts.py [POSITIONS] [VISITS]
-  env: VERSION=mayfly_v1.pt  ADAPTER=0  PINNED=1 (the version's sealed search)  TOP=12
-       PGN=<folder of .pgn files to sample positions from, default <data>/twic>
-"""
 import os, sys, glob, random, cProfile, pstats, io as _io, time, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -27,10 +8,8 @@ N_POS = int(sys.argv[1]) if len(sys.argv) > 1 else 12
 VISITS = int(sys.argv[2]) if len(sys.argv) > 2 else 400
 PGN_DIR = E("PGN", paths.under("twic"))
 
-# Function name to bucket. Anything unlisted lands in "other", which is printed too, since a big
-# "other" means this map is out of date.
+# anything unlisted lands in other, which is printed too, a big other means this map is out of date
 BUCKETS = [
-    # _pick and _terms are where selection happens
     ("selection", ("_select", "_pick", "_terms", "_descend")),
     ("expansion", ("_expand", "__init__", "generate_legal_moves", "generate_pseudo_legal_moves",
                    "_is_safe", "is_check", "copy", "_transposition_key", "attacks_mask",
@@ -50,8 +29,6 @@ def bucket_of(name, where=""):
     return "other"
 
 
-# By where the code lives, since the name map above misses many functions. The split is the tree
-# code, python-chess, torch (launching kernels and waiting on the GPU), numpy and batch encoding.
 def origin_of(name, where):
     w = where.replace("\\", "/")
     if w.endswith("mcts.py"):
@@ -104,8 +81,6 @@ if __name__ == "__main__":
 
     def build():
         t = MCTS(model, dev, batch=48, cache_size=20000)
-        # The version's own sealed search, since the split of CPU time depends on which settings
-        # are on.
         if E("PINNED", "1") == "1":
             t.apply(pinned_search(E("VERSION", "mayfly_v1.pt")))
         if E("ADAPTER", "0") == "1":

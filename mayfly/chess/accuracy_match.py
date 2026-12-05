@@ -1,17 +1,3 @@
-"""Measure MayFly's game accuracy at one search budget against a fixed opponent.
-
-Every version and budget plays the same opponent, full-strength Stockfish (two threads, 256 MB hash, SF_SECONDS
-a move), from the ladder's twelve openings with colours alternating. Stockfish's own search scores each position
-MayFly's move made, so every MayFly move is judged at Stockfish's full depth for free. A game's accuracy uses the
-Lichess formula (game_accuracy.py), and the result is the mean over games.
-
-    python chess/accuracy_match.py
-    env VERSION (mayfly_v5.pt), VISITS (400, 0 is the bare network), GAMES (12), SF_SECONDS (1.0),
-        MAX_PLIES (200), OUT (chess/accuracy_results.jsonl), LOGDIR
-
-Each finished game is a line in LOGDIR/<version>_<visits>.jsonl with its PGN beside it, so a re-run resumes.
-The summary row goes to OUT once every game is in, tagged with PROTOCOL.
-"""
 import json
 import math
 import os
@@ -37,7 +23,6 @@ LOGDIR = E("LOGDIR", paths.under("abq", "accuracy"))
 
 
 def white_cp(score):
-    """A python-chess PovScore as White's centipawns, clamped to +-1,000 as Lichess does. A mate is +-1,000."""
     return max(-1000, min(1000, score.white().score(mate_score=1000)))
 
 
@@ -86,7 +71,7 @@ def main():
         board = chess.Board(fen)
         start_white = board.turn == chess.WHITE
         tree = MCTS(model, dev, batch=48, cache_size=20000).apply(sealed) if VISITS > 0 else None
-        cps = []                                            # White's centipawns at the start and after every ply
+        cps = []
         if (board.turn == chess.WHITE) == mf_white:
             cps.append(white_cp(eng.analyse(board, chess.engine.Limit(time=SF_SECONDS), game=g)["score"]))
         plies = 0

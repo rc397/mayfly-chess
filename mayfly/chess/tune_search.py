@@ -1,20 +1,3 @@
-r"""tune_search tunes the search settings jointly with Optuna.
-
-The settings were each tuned alone, so their interactions were untested. lc0 reports 30 to 70 Elo from
-joint tuning. The released version is the test bed. Every trial plays v4 against v4 plus the trial's
-settings, and a winner goes into the next version.
-
-  1. tune     Optuna's TPE over eight settings, TRIALS trials of TRIAL_GAMES games at TRIAL_VISITS visits,
-              paired openings with one seed for every trial. Trial 0 is v4's own values.
-  2. confirm  the three best trials again on unseen openings (CONFIRM_GAMES each), then the best of those
-              at CONFIRM_DEEP_VISITS, because the optimum can move with the budget.
-Everything resumes. Optuna keeps its trials in TUNE_DIR/tune.db, a trial that died runs again with the same
-settings, and each match resumes game by game from its own log. The answer is TUNE_DIR/result.txt.
-
-  python chess/tune_search.py
-  env: TRIALS=60 TRIAL_GAMES=32 TRIAL_VISITS=400 CONFIRM_GAMES=96 CONFIRM_DEEP_GAMES=200
-       TUNE_DIR (default paths.under("tune"))
-"""
 import hashlib
 import json
 import math
@@ -36,8 +19,7 @@ DEEP_GAMES = int(E("CONFIRM_DEEP_GAMES", 200))
 DEEP_VISITS = int(E("CONFIRM_DEEP_VISITS", 1600))
 VERSION = "mayfly_v4.pt"
 
-# name: (scale, low, high, v4's sealed value). Every one is a sealed search key. explore_growth and
-# explore_base are off for v1 to v4.
+# name to (scale, low, high, v4s sealed value). every one is a sealed search key
 SPACE = {
     "c1": ("log", 0.5, 4.0, 1.4142135623730951),     # puct_v's variance-scaled exploration
     "c2": ("log", 0.75, 8.0, 3.0),                   # puct_v's log term
@@ -58,7 +40,6 @@ def say(m):
 
 
 def match(opts, games, visits, seed, tag):
-    """B = v4 + opts against A = v4, at fixed visits. Returns B's score. Resumes from its own files."""
     spec = ",".join(f"{k}={v:.6g}" for k, v in sorted(opts.items()))
     h = hashlib.md5(f"{spec}|{games}|{visits}|{seed}".encode()).hexdigest()[:10]
     res = os.path.join(OUT, f"{tag}_{h}.result.jsonl")
@@ -93,9 +74,8 @@ def main():
                                 direction="maximize", load_if_exists=True,
                                 sampler=optuna.samplers.TPESampler(seed=7, n_startup_trials=12,
                                                                    multivariate=True))
-    # A restart must not replay the random start. With a fixed seed it would draw the first trials'
-    # settings again and count their cached results as new trials. Seeding by the number of trials on
-    # file keeps the first start unchanged and gives a restart fresh points.
+    # a restart must not replay the random start. seeding by the
+    # number of trials on file gives a restart fresh points
     if study.trials:
         study.sampler = optuna.samplers.TPESampler(seed=7 + len(study.trials), n_startup_trials=12,
                                                    multivariate=True)
@@ -104,7 +84,8 @@ def main():
     for t in study.get_trials(deepcopy=False, states=(TrialState.RUNNING,)):
         study.tell(t.number, state=TrialState.FAIL)
         study.enqueue_trial(t.params)
-    # Trials scored at other TRIAL_GAMES or TRIAL_VISITS are not comparable, so one study keeps one setting.
+    # trials scored at other TRIAL_GAMES or TRIAL_VISITS
+    # are not comparable, so one study keeps one setting
     got = (study.user_attrs.get("games", GAMES), study.user_attrs.get("visits", VISITS))
     if study.trials and got != (GAMES, VISITS):
         raise SystemExit(f"{OUT} holds a study at {got[0]} games and {got[1]} visits a trial; this run "

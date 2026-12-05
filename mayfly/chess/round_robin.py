@@ -1,35 +1,3 @@
-r"""MayFly against MayFly, one pairing of a round robin of every version at every budget.
-
-The full round robin covers each version at no search, 400, 1,600 and 6,400 visits, 100 games a pairing. Games
-run to MAX_PLIES, and at the cap Stockfish adjudicates, a draw within ADJ_CP of level and a win for the side ahead
-beyond it.
-
-No tablebases by default, so the result does not depend on which machine has Syzygy tables. No position is
-scored by the tables and no player's search reads them (use_tb off on every tree, overriding the seal). TB=1
-puts both back.
-
-The round robin can be split between machines. With CLAIM_DIR set, a pairing is played only by the machine
-whose claim is in that folder first, a file named for the pairing (either way round) holding the owner's name,
-created exclusively. With another owner's claim this run plays nothing. To claim without playing, run
-python chess/round_robin.py --claim, which prints CLAIM OK or CLAIM TAKEN.
-
-  python chess/round_robin.py [--claim]
-      env A, B (players as version:visits, e.g. mayfly_v5.pt:6400, visits 0 is the bare network)
-          GAMES (100)  MAX_PLIES (400)  ADJ_CP (300)  ADJ_SECONDS (2.0)  OUT_DIR (<data>/abq/round_robin)
-          TB (0)  CLAIM_DIR (unset means no claims)  CLAIM_OWNER (this machine's name)
-          BOOK_FILE (round_robin_book.json beside this file)
-
-There are fifty openings, each played once from each side, so a pairing of 100 is 100 different games. Every
-version's search is deterministic (open_temp sealed at 0), so one opening with the same colours would be one game.
-The fifty are master main lines judged level by Stockfish (round_robin_book.py), and the book's fingerprint is part
-of the protocol, so games from another book never count together.
-
-Each side uses its own version's sealed search at its own visits, keeps its tree from move to move, and never
-ponders. One process plays a pairing at a time (a lock beside its log). Resumable by game, since each finished
-game is a line in OUT_DIR/<pair>.jsonl with a PGN beside it. When every game is in, one row goes to
-OUT_DIR/results.jsonl with the pairing's W-D-L from A's side and its Elo difference. round_robin_elo.py fits the
-whole table from the game logs.
-"""
 import hashlib
 import json
 import math
@@ -60,7 +28,6 @@ BOOK_FILE = E("BOOK_FILE", os.path.join(HERE, "round_robin_book.json"))
 
 
 def load_book(path=BOOK_FILE):
-    """([(name, fen)], fingerprint), the openings in order and the first six hex digits of their FENs' md5."""
     with open(path, encoding="utf-8") as fh:
         openings = json.load(fh)["openings"]
     fens = [o["fen"] for o in openings]
@@ -82,11 +49,6 @@ def short(spec):
 
 
 def claim():
-    """(ours, owner), whether this machine may play the pairing, and whose claim it is.
-
-    The file is named for the pairing either way round, so A against B and B against A are one claim. It is created
-    exclusively, so of two machines reaching it together the second finds the first one's name in it. An owner that
-    finds its own claim is resuming, so a pairing is finished where it was started."""
     if not CLAIM_DIR:
         return True, CLAIM_OWNER
     os.makedirs(CLAIM_DIR, exist_ok=True)
@@ -103,10 +65,6 @@ def claim():
 
 
 def hold(path):
-    """The pairing's lock, held while this process plays it, or None if another process holds it.
-
-    A second copy of one pairing then stops at once instead of playing every game twice. The operating system
-    releases the lock when the process ends, however it ends."""
     fh = open(path, "a+")
     fh.seek(0)
     try:

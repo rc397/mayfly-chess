@@ -1,31 +1,15 @@
-"""Run search_match experiments one at a time, from a frozen copy of the code.
-
-queue.txt holds one experiment a line, name | ENV=value;ENV=value | opts | games | visits [| script].
-A finished name goes into done.txt. New lines can be appended while it runs, since it polls for them,
-and it gives up after IDLE_HOURS with nothing to do only when IDLE_HOURS is set. `snap/chess` is refreshed only by
-hand, so an edit to the working tree cannot change an experiment halfway through a queue.
-
-Night hours are optional, for a card that should stay quiet by day. Put "23 7" (the start and end hour in local
-time) in NIGHT_HOURS_FILE (default night_hours.txt under the data root) and jobs start only at night unless their env
-has DAY_OK=1. A night job still running when the day starts is stopped and resumes the next night (everything here
-resumes game by game), neither done nor counted as a failure. Without the file, jobs run at any hour.
-
-  python _abq/ab_queue.py
-"""
 import os, sys, time, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "chess"))
 import paths  # noqa: E402
 Q, DONE = os.path.join(HERE, "queue.txt"), os.path.join(HERE, "done.txt")
 SNAP, LOGS = os.path.join(HERE, "snap", "chess"), os.path.join(HERE, "logs")
-# It never gives up by default, so rows queued later by a scheduled job with nobody watching still run.
-# Set IDLE_HOURS to have it leave on its own.
+# never gives up by default, so rows queued later by a scheduled job still run
 IDLE_HOURS = float(os.environ.get("IDLE_HOURS", "inf"))
 NIGHT_FILE = os.environ.get("NIGHT_HOURS_FILE", paths.under("night_hours.txt"))
 
 
 def night_now():
-    """Inside the night hours, or always when no night hours are set."""
     try:
         x, y = open(NIGHT_FILE, encoding="utf-8").read().split()[:2]
         a, b = int(x), int(y)
@@ -65,8 +49,8 @@ while True:
         time.sleep(60)
         continue
     waiting_said = False
-    # name | env | opts | games | visits [| script]. Anything but search_match.py is driven by its
-    # environment alone (elo_ladder.py is), so the three middle fields are ignored for it.
+    # name | env | opts | games | visits [| script]. the middle
+    # three are ignored for anything but search_match.py
     parts = [x.strip() for x in todo[0].split("|")]
     if len(parts) < 5:
         # one unreadable line is skipped rather than stopping the whole queue
@@ -77,7 +61,6 @@ while True:
     name, envs, opts, games, visits = parts[:5]
     script = parts[5] if len(parts) > 5 and parts[5] else "search_match.py"
     env = dict(os.environ)
-    # the openings, chess/twic in the repository unless PGN says otherwise
     env.update({"PGN": os.environ.get("PGN", os.path.join(os.path.dirname(HERE), "chess", "twic")),
                 "RESULTS": os.path.join(HERE, "results.jsonl"),
                 "GAMES_LOG": os.path.join(LOGS, name + ".games.jsonl"), "PYTHONUNBUFFERED": "1"})
@@ -87,7 +70,7 @@ while True:
     if script == "search_match.py":
         args = [opts, games, visits]
     elif script == "tactics_suite.py":
-        args = ["score", visits, opts]          # score VISITS "opts"
+        args = ["score", visits, opts]
     else:
         args = []                               # elo_ladder reads its whole job from the env
     print(f"{time.strftime('%H:%M')} start {name}: {script} {opts} {games} {visits}", flush=True)
@@ -114,9 +97,8 @@ while True:
               f"resumes the next night", flush=True)
         continue
     print(f"{time.strftime('%H:%M')} end {name}: rc {rc}, {(time.time()-t0)/3600:.2f} h", flush=True)
-    # A failed run gets one more go (a driver reset can kill a long run), and everything the queue runs
-    # resumes, so a retry costs a game, not a run. Twice failed is a real failure, except that a run
-    # which lasted an hour before failing made progress, so its failure counts as a fresh one.
+    # a failed run gets one more go, a driver reset can kill a long run.
+    # everything the queue runs resumes, so a retry costs a game, not a run
     if rc != 0 and (name not in retried or time.time() - t0 > 3600):
         retried.add(name)
         print(f"  {name} failed; one retry, resuming where it stopped", flush=True)

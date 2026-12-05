@@ -1,12 +1,3 @@
-"""Debug supervise.py by calling its process listing and its trainer start command directly.
-
-The supervisor's log records what it intended, not what happened, so this prints what procs() really
-returns, compares it with a raw process listing, and can run the exact start command with its output
-captured.
-
-    python chess/dbg_supervise.py           look only
-    python chess/dbg_supervise.py start     also try to start the trainer and show what came back
-"""
 import os, sys, json, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import supervise

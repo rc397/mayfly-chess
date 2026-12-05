@@ -1,17 +1,3 @@
-"""
-Play the early alpha-beta engine (search.SearchPlayer) interactively in a terminal.
-
-  python play.py                 # you are White
-  python play.py black           # you are Black
-  python play.py white 4 6       # you White, search depth 4, top-K 6 (stronger, slower)
-
-SearchPlayer is value-head alpha-beta with a policy filter and an optional style net, with Syzygy
-tablebases for exact endgames. While you think, a background thread computes the reply to your most
-likely moves, so a hit comes back instantly.
-
-Enter moves in SAN (Nf3, exd5, O-O) or UCI (g1f3).
-Commands are undo, fen, board, new, resign and quit.
-"""
 import os, sys, time, threading, torch, chess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from search import SearchPlayer
@@ -21,14 +7,12 @@ except Exception:
     def book_move(b):
         return None
 
-# ---- args -------------------------------------------------------------------
 args = [a.lower() for a in sys.argv[1:]]
 human_white = not any(a in ("black", "b") for a in args)
 nums = [a for a in args if a.isdigit()]
 depth = int(nums[0]) if len(nums) > 0 else 3
 topk = int(nums[1]) if len(nums) > 1 else 5
 
-# ---- load -------------------------------------------------------------------
 eng_ckpt = os.path.join(HERE, "ckpt_chess_net.pt")
 if not os.path.exists(eng_ckpt):
     print("engine checkpoint not found:\n  " + eng_ckpt +
@@ -42,10 +26,8 @@ print(f"you are {'White' if human_white else 'Black'} | search depth {depth} top
       f"style {'on' if sp.human else 'off'} | tablebases {'on' if sp.tb else 'off'}")
 print("moves: SAN (Nf3, O-O, exd5) or UCI (g1f3).  commands: undo, fen, board, new, resign, quit\n")
 
-# ---- pondering on the human's clock -----------------------------------------
-# While input() blocks the main thread (releasing the GIL), a daemon thread computes the engine's
-# reply to the human's 3 most likely moves, so a ponder hit is instant. The thread is joined before
-# any main-thread search, so the two never use the GPU at once.
+# while input() blocks the main thread a daemon thread computes replies to the humans 3 most
+# likely moves. its joined before any main thread search so the two never use the gpu at once
 _pond = {"map": {}, "stop": threading.Event(), "thr": None}
 
 def start_ponder(board):
@@ -78,7 +60,6 @@ def stop_ponder():
         _pond["thr"].join()                  # wait out any in-flight search so the GPU is ours
         _pond["thr"] = None
 
-# ---- rendering --------------------------------------------------------------
 def render(board):
     rows = str(board).split("\n")            # rank 8 .. rank 1, White's POV
     ranks = list(range(8, 0, -1)); files = "a b c d e f g h"
@@ -90,7 +71,6 @@ def render(board):
         print(f"  {rk}  {r}")
     print(f"     {files}\n")
 
-# ---- engine move ------------------------------------------------------------
 def engine_move(board, human_uci=None):
     bm = book_move(board)
     if bm is not None and bm in board.legal_moves:
@@ -106,10 +86,9 @@ def engine_move(board, human_uci=None):
     san = board.san(mv); board.push(mv)
     print(f"  engine: {san}   [{sp.nodes} nodes, {dt:.1f}s]")
 
-# ---- game loop --------------------------------------------------------------
 board = chess.Board()
 render(board)
-if not human_white:                          # engine (White) moves first
+if not human_white:
     engine_move(board); render(board)
 start_ponder(board)
 
@@ -162,4 +141,4 @@ while True:
         continue
     print("  thinking ...", flush=True)
     engine_move(board, human_uci=human_uci); render(board)
-    start_ponder(board)                      # ponder during your next think
+    start_ponder(board)

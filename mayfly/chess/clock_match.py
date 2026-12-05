@@ -1,23 +1,3 @@
-"""Match two search settings, or two versions, with a game clock instead of fixed visits.
-
-Under fixed visits, time-saving settings such as early_stop cannot help, since the saved time is
-thrown away. Here each side gets a total time for the game. The base allocation is the time left over
-an estimate of the moves left, a side may stretch or shrink that, and unused time stays in its bank.
-A side that runs out plays on at a floor rather than losing on time. Visits per move are reported
-beside the score, since winning by finding more visits in the same seconds is a different claim from
-winning per visit.
-
-    python chess/clock_match.py "early_stop=1" [GAMES] [GAME_SECONDS]
-    env VERSION=mayfly_v2.pt, SF_MS=200, MAX_PLIES=200, FLOOR_MS=40
-        A_OPTS     settings for the baseline side, so two non-default searches can be compared
-        BASE       both sides start from that version's sealed search, as in search_match
-        OPTS, GAMES, GAME_SECONDS   read from the environment when no arguments are given, as the
-                   A/B queue runs it
-        RESULTS=clock_match.jsonl   one row per finished run
-        B_VERSION  B plays that network with that version's sealed search (OPTS on top), while A
-                   keeps VERSION and BASE
-        GAMES_LOG  per-game log, so a crashed run resumes
-"""
 import os, sys, glob, random, math, time
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -33,7 +13,6 @@ FLOOR = float(E("FLOOR_MS", 40)) / 1000.0
 
 
 def allocate(remaining, ply):
-    """The classic allocation, what is left over an estimate of how many moves are still to come."""
     left = max(12.0, 50.0 - ply / 2.0)
     return max(FLOOR, remaining / left)
 
@@ -46,13 +25,10 @@ if __name__ == "__main__":
 
     opts = parse(OPTS)
     a_opts = parse(E("A_OPTS", ""))
-    # with BASE set both sides start from that version's sealed search, otherwise from the defaults
     base_name = E("BASE", "")
     base = pinned_search(base_name) if base_name else {}
     if base_name and not base:
         raise SystemExit(f"BASE={base_name} has no sealed search")
-    # Another network for B, each side with its own weights and sealed search. version_match.py
-    # asks this at fixed visits, which undersells a search that wins per second.
     b_name = E("B_VERSION", "")
     b_base = pinned_search(b_name) if b_name else base
     if b_name and not b_base:
@@ -70,8 +46,6 @@ if __name__ == "__main__":
 
     sf_path = open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
     eng = chess.engine.SimpleEngine.popen_uci(sf_path)
-    # python-chess keeps Stockfish on a non-daemon thread, so an uncaught exception would leave the
-    # interpreter waiting forever. The engine is killed as shutdown begins.
     import threading
     def _kill_engine(e=eng):
         try:
@@ -107,8 +81,8 @@ if __name__ == "__main__":
         vis = {True: 0, False: 0}
         moves = {True: 0, False: 0}
         plies = 0
-        # only a draw that has arisen ends a game, since claim_draw would also end it when the side
-        # to move merely could repeat
+        # only a draw that has arisen ends a game, claim_draw would
+        # also end it when the side to move merely could repeat
         over = lambda b: b.is_game_over() or b.is_repetition(3) or b.is_fifty_moves()
         while not over(board) and plies < MAX_PLIES:
             side = board.turn
@@ -119,8 +93,6 @@ if __name__ == "__main__":
                                           seconds=budget, reuse=True)
             spent = time.time() - t0
             bank[side] = max(0.0, bank[side] - spent)
-            # the search's visit count holds the carried subtree after the ponder discount, so the
-            # discounted carry is what comes off
             carry = int(round(int(info.get("carried", 0)) * float(getattr(trees[side], "ponder_discount", 1.0))))
             vis[is_b] += int(info.get("visits", 0)) - carry
             moves[is_b] += 1
@@ -142,8 +114,8 @@ if __name__ == "__main__":
     print("")
     print(f"  {'#':>4} {'B as':>6} {'result':>7} {'plies':>6} {'how':>12} "
           f"{'A v/mv':>8} {'B v/mv':>8} {'B score':>8}")
-    # Resumable through GAMES_LOG, as search_match is. The openings are seeded, so game k is the
-    # same opening and colour on every run.
+    # resumable through GAMES_LOG. the openings are seeded,
+    # so game k is the same opening and colour on every run
     glog = E("GAMES_LOG", "")
     spec = json.dumps({"version": E("VERSION", "mayfly_v2.pt"), "base": base_name, "a": a_opts,
                        "b": opts, "b_version": b_name, "seconds": GAME_SECONDS, "floor": FLOOR,

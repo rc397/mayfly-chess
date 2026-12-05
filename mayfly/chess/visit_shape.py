@@ -1,14 +1,3 @@
-r"""visit_shape measures whether the leaf batch size changes where the root visits go.
-
-A scheduling change such as async evaluation alters no value, only when a backup happens, so a bug shows
-up as visits landing on different root moves. Batch 1 is the reference, the textbook sequential PUCT with
-no virtual loss outstanding. Each larger batch is compared to it by total variation distance between the
-root visit distributions (0 is identical, 1 is disjoint) and by whether the chosen move agrees. That gap
-is the tolerance an async implementation has to come in under.
-
-  python chess/visit_shape.py [POSITIONS] [VISITS]
-  env: BATCHES=1,8,24,48,64  PGN (folder of PGN files, default paths.under("twic"))
-"""
 import os, sys, glob, random
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -46,7 +35,6 @@ def sample(n, seed=3):
 
 
 def tvd(a, b):
-    """Total variation distance between two visit vectors over the same move list."""
     sa, sb = a.sum(), b.sum()
     if sa <= 0 or sb <= 0:
         return 1.0
@@ -54,7 +42,6 @@ def tvd(a, b):
 
 
 def shape(model, dev, fens, batch, visits):
-    """Root visit vector and chosen move for each position, at this batch size."""
     from mcts import MCTS
     out = []
     for fen in fens:

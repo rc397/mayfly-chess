@@ -1,13 +1,3 @@
-r"""wait_for_version holds the A/B queue until a version is frozen.
-
-Put it in the queue ahead of tests that need the new version. It returns once versions.json has a sealed row
-for the target (a row with a search block, the one pinned_search reads) and the weights file exists and has
-stopped changing, so nothing after it loads a checkpoint that is still being written.
-
-  python chess/wait_for_version.py
-  env: TARGET=mayfly_v4.pt  VERSION_DIR (default paths.VERSIONS)  POLL=120  DEADLINE_HOURS=14
-       exit 0 when frozen, 1 at the deadline
-"""
 import os, sys, json, time
 
 import paths
@@ -32,7 +22,6 @@ def sealed():
 
 
 def weights():
-    """(size, mtime) of the checkpoint, or None if it is not there yet."""
     try:
         st = os.stat(os.path.join(VDIR, TARGET))
         return st.st_size, st.st_mtime

@@ -1,17 +1,3 @@
-r"""test_uci_compliance -- MayFly's UCI through python-chess, the way a GUI or a rating list drives it.
-
-Starts the engine with the launcher (mayfly_uci.sh beside this file, or --engine), checks every
-command a GUI sends (uci, isready, setoption for each option, ucinewgame, position startpos and fen
-with moves, go movetime, nodes, depth, a clock and infinite, stop, ponder and ponderhit, quit), that
-every bestmove is legal and that every info line parses, then plays games of MayFly against itself
-on a clock with no crash, hang, flag or illegal move. Loads the real network, so it is a script and
-not a selftest unit. It runs from a checkout or from an unpacked release bundle.
-
-  python3 chess/test_uci_compliance.py              the checks, then 6 games (about half an hour)
-  python3 chess/test_uci_compliance.py --quick      the checks only (about two minutes)
-  python3 chess/test_uci_compliance.py --bench 5    only the speed: visits a second at go movetime 5000
-  options: --engine CMD  --games N  --only 3,6  --skip-protocol  --out DIR (logs and PGNs, default a temp folder)
-"""
 import argparse, concurrent.futures, logging, os, sys, tempfile, time
 import chess, chess.engine, chess.pgn
 
@@ -31,7 +17,6 @@ def check(ok, what, detail=""):
 
 
 class Warnings(logging.Handler):
-    """python-chess's complaints about engine output: unparsable info, unexpected lines."""
     def __init__(self):
         super().__init__(logging.WARNING)
         self.lines = []
@@ -55,7 +40,6 @@ def start(cmd, out, name, **env):
 
 
 def info_ok(info, board):
-    """depth, nodes, a score and a pv that starts with a legal move."""
     pv = info.get("pv") or []
     return ("depth" in info and "nodes" in info and "score" in info and pv and pv[0] in board.legal_moves)
 
@@ -66,7 +50,6 @@ def timed(eng, board, limit, **kw):
     return res, time.monotonic() - t0
 
 
-# ------------------------------------------------------------------ the protocol, one command at a time
 def protocol(cmd, out):
     t0 = time.monotonic()
     eng, log = start(cmd, out, "protocol")
@@ -78,7 +61,6 @@ def protocol(cmd, out):
     eng.ping()
     check(True, "isready: readyok")
 
-    # the first search waits for the network (a position past move one skips the opening fallback)
     board = chess.Board()
     for u in ("e2e4", "e7e5"):
         board.push_uci(u)
@@ -87,7 +69,6 @@ def protocol(cmd, out):
     check(res.move in board.legal_moves and info_ok(res.info, board), "first search (ucinewgame, position startpos moves, go nodes)",
           f"{res.move} after {time.monotonic() - t0:.1f}s including the load, info {res.info.get('nodes')} nodes")
 
-    # setoption, every option
     eng.configure({"Visits": 48})
     res, took = timed(eng, board, chess.engine.Limit(depth=3))
     check(res.move in board.legal_moves and res.info.get("nodes", 0) <= 48 + 400, "setoption Visits, go depth (plays Visits)",
@@ -100,7 +81,7 @@ def protocol(cmd, out):
     res, _ = timed(eng, board, chess.engine.Limit(nodes=16))
     check(res.move in board.legal_moves, "setoption Move Overhead, SyzygyPath, Version (and a bad Version refused)",
           f"still answers: {res.move}")
-    # a SyzygyPath with no tables in it: a four piece ending is searched as before
+    # a SyzygyPath with no tables in it, a four piece ending is searched as before
     eng.configure({"SyzygyPath": tempfile.mkdtemp(prefix="mayfly_no_tables_")})
     kb = chess.Board("8/8/4k3/8/8/2KR4/8/7r w - - 0 60")
     res, _ = timed(eng, kb, chess.engine.Limit(nodes=200))
@@ -136,7 +117,7 @@ def protocol(cmd, out):
     res, took = timed(eng, board, lim)
     check(res.move in board.legal_moves and took < 2.0, "go wtime btime (no increment)", f"{res.move} in {took:.2f}s")
 
-    # go infinite, then stop: no bestmove before the stop
+    # go infinite, then stop. no bestmove before the stop
     with eng.analysis(board) as an:
         time.sleep(2.0)
         quiet = an.would_block()
@@ -155,7 +136,7 @@ def protocol(cmd, out):
     check(best.move in board.legal_moves and time.monotonic() - t0 < 2.0, "stop during go nodes 10000000",
           f"{best.move} {time.monotonic() - t0:.2f}s after stop")
 
-    # ponder: a hit and a miss, on a clock
+    # ponder, a hit and a miss, on a clock
     eng.configure({"Visits": eng.options["Visits"].default})
     pb = chess.Board()
     lim = lambda: chess.engine.Limit(white_clock=30, black_clock=30, white_inc=0.5, black_inc=0.5)
@@ -180,7 +161,6 @@ def protocol(cmd, out):
     check("# ponderhit" in text and "# ponder miss" in text, "the log saw the ponderhit and the miss")
 
 
-# ------------------------------------------------------------------ games
 GAMES = [
     # name, start fen, white limit, black limit, ponder
     ("1+1", None, "60+1", "60+1", False),
@@ -272,7 +252,6 @@ BENCH = [
 
 
 def bench(cmd, out, secs):
-    """Visits a second at `go movetime`, on five positions from the opening to an ending."""
     eng, _ = start(cmd, out, "bench")
     eng.play(chess.Board(BENCH[0]), chess.engine.Limit(nodes=64), game="w")   # waits for the load
     rates = []

@@ -1,23 +1,3 @@
-"""Lichess's game accuracy formulas (from lila), and a tool that applies them to the ladder's saved games.
-
-accuracy_match.py imports win_percent and game_accuracy from here and is the fair measure, since it plays
-every version and budget against the same opponent. The tool below scores the ladder's own games instead,
-where opponents differ by budget, and writes rows with no protocol tag.
-
-Every position of each ladder game is evaluated by Stockfish at a fixed node count. Each of MayFly's moves
-gets Lichess's move accuracy from the drop in its win chance, and a game's accuracy is lila's blend (the
-mean weighted by how much the position was swinging, averaged with the harmonic mean). A budget's
-accuracy is the mean over its games.
-
-    python chess/game_accuracy.py [PGN folder]
-    env NODES (200000), WORKERS (8), OUT (chess/accuracy_results.jsonl),
-        PER_CELL (0 for every game, 8 takes every third of a cell's 24 so each opening and colour is sampled),
-        CACHE (one line a game, so a run resumes)
-
-The PGN folder holds the ladder's files, elo_ladder_<stem>.games_<visits>_<level>.pgn, written by
-elo_vs_sf.py. A candidate's stem (v5c_DATE) counts as its version. One row per version and budget is
-appended to OUT.
-"""
 import glob
 import json
 import math
@@ -45,13 +25,11 @@ NAME = re.compile(r"elo_ladder_(?P<stem>.+)\.games_(?P<visits>\d+)_(?P<level>\d+
 
 
 def win_percent(cp):
-    """Lichess's win chance for White, 0 to 100, from a White-side centipawn score held to +-1,000."""
     cp = max(-1000, min(1000, cp))
     return 50 + 50 * (2 / (1 + math.exp(-0.00368208 * cp)) - 1)
 
 
 def move_accuracy(before, after):
-    """lila's AccuracyPercent.fromWinPercents, both from the mover's side."""
     if after >= before:
         return 100.0
     raw = 103.1668100711649 * math.exp(-0.04354415386753951 * (before - after)) - 3.166924740191411
@@ -59,10 +37,6 @@ def move_accuracy(before, after):
 
 
 def game_accuracy(start_white, wins, side_white):
-    """lila's AccuracyPercent.gameAccuracy for one side.
-
-    wins are White's win chance at the start and after every ply. Each move is weighted by the spread of
-    the win chances around it, and the result is the mean of that weighted mean and the harmonic mean."""
     n = len(wins) - 1
     if n < 2:
         return None
@@ -103,7 +77,6 @@ def _engine():
 
 
 def analyse(job):
-    """(key, file, index) to (key, {accuracy, moves}) for MayFly's side of one game."""
     key, path, index = job
     with open(path, encoding="utf-8") as fh:
         for _ in range(index):
@@ -133,8 +106,7 @@ def analyse(job):
 
 def main():
     if os.name == "nt":
-        # below normal priority, inherited by the workers and their engines, so hours of Stockfish do not slow
-        # the machine's other jobs
+        # below normal priority so hours of stockfish dont slow the machines other jobs
         import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
     folder = sys.argv[1] if len(sys.argv) > 1 else paths.under("cardstats", "ladder_pgns")
