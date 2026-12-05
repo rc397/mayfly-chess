@@ -1,14 +1,3 @@
-"""Generate rich multi-task Stockfish labels, in the spirit of "Grandmaster-Level Chess Without Search".
-
-For each position Stockfish gives the best move, the eval in centipawns and the top-K moves with their
-evals (action values), and positional features are computed (material, mobility, king safety, pawn
-structure, bishop pair). Openings come from Stockfish's own play with top-K sampling for variety, or
-with --seed from repertoire.seed_lines_uci. Each worker runs a single-threaded Stockfish with a small
-hash, writes JSONL, and resumes by counting its lines.
-
-    python chess/gen_chess_rich.py [MAX_POS=5000000] [MOVETIME=0.10] [WORKERS=4] [TOPK=5] [--seed]
-    output chess/rich/rich_<wid>.jsonl
-"""
 import os, sys, json, random, time
 import chess, chess.engine
 from multiprocessing import Process
@@ -18,7 +7,7 @@ OUT = os.path.join(HERE, "rich")
 os.makedirs(OUT, exist_ok=True)
 SF = open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-SEED = "--seed" in sys.argv          # seed games from the repertoire (repertoire.seed_lines_uci)
+SEED = "--seed" in sys.argv          # seed games from the repertoire
 MAX_POS  = int(ARGS[0]) if len(ARGS) > 0 else 5_000_000
 MOVETIME = float(ARGS[1]) if len(ARGS) > 1 else 0.10
 WORKERS  = int(ARGS[2]) if len(ARGS) > 2 else 4
@@ -92,7 +81,7 @@ def worker(wid, quota, seed):
             if rec is None:
                 break
             out.write(json.dumps(rec) + "\n"); n += 1
-            if si < len(seedline):                       # follow the seeded opening line
+            if si < len(seedline):
 
                 mv = chess.Move.from_uci(seedline[si]); si += 1
                 if mv not in board.legal_moves:

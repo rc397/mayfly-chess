@@ -1,14 +1,3 @@
-"""The Kaggle notebook that trains MayFly's main run on a TPU session, and its CPU test.
-
-kaggle_train_ctl.py pushes it with private datasets attached, holding the code (train_jax.py, train_xla.py and
-train_av.py's modules), the run's resume checkpoint (ckpt_<TAG>_last.pt with model and AdamW moments) and a slice of
-the training shards. It copies the checkpoint somewhere writable, makes sure PyTorch/XLA is there, trains on every
-chip for the budget, and leaves the new checkpoint (train_av's format) and xla_summary.json in /kaggle/working for
-the controller to resume from.
-
-MODE "tpu" is the real run. "cpu" is a free test on XLA's CPU backend with a tiny network, which runs every path but
-the chip.
-"""
 import glob
 import json
 import os
@@ -24,9 +13,7 @@ RUN = "__RUN__"
 T0 = time.time()
 WORK = "/kaggle/working"
 CODE = "/kaggle/tmp/mayfly_train"
-# The ways to train on the TPU, best first. JAX with one process driving every chip (train_jax.py), then
-# train_xla.py with a process per chip, one process with the batch sharded over every chip, one chip at eight times
-# the local batch, and one chip at the local batch.
+# the ways to train on the TPU, best first
 MODES = [("jax", {}), ("procs", {}), ("spmd", {}), ("single", {"XLA_BATCH_X": "8"}),
          ("single", {"XLA_BATCH_X": "1"})]
 START_MIN = float(os.environ.get("START_MIN", 10))            # until xla_started, when the chips answer and sum
@@ -54,10 +41,6 @@ def find(name):
 
 
 def ensure_torch_xla(tpu):
-    """Make sure PyTorch/XLA imports.
-
-    torch_xla only works with the torch it was built against, so a working pair is left alone. Otherwise the newest
-    torch_xla releases on PyPI are tried in turn, each with the CPU build of the same torch version, until one imports."""
     check = f"{sys.executable} -c \"import torch, torch_xla; print(torch.__version__, torch_xla.__version__)\""
     r = sh(check, check=False)
     if r.returncode == 0:
@@ -85,17 +68,12 @@ def ensure_torch_xla(tpu):
 
 
 def start_labelling(seconds):
-    """Label a batch from the Kaggle queue on the spare host cores while the TPU trains.
-
-    Runs kaggle_kernel.py with every core but `spare` (kept for the trainer's processes and loaders), at the lowest
-    priority, writing into /kaggle/working/label and finishing a few minutes before training. Only with a batch in the
-    code (label.json)."""
     cfg_p = os.path.join(CODE, "label.json")
     if not os.path.exists(cfg_p):
         return None
     cfg = json.load(open(cfg_p))
-    # Not beside the trainer by default, since labelling engines starved the trainer processes of the host CPUs they
-    # need for tracing and loaders. "with_training": true in label.json turns it back on.
+    # not beside the trainer by default, labelling engines starved
+    # the trainer of the host cpus it needs for tracing and loaders
     if MODE == "tpu" and not cfg.get("with_training"):
         say(f"not labelling batch {cfg.get('batch')}: the trainer has the host's CPUs to itself")
         return None
@@ -121,8 +99,6 @@ def start_labelling(seconds):
 
 
 def kill_tree(p):
-    """Kill the trainer and every process it made, since a child left alive would hold its chip and the next mode
-    could not start. Each trainer is started in its own process group, so the group goes at once."""
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -138,10 +114,6 @@ def kill_tree(p):
 
 
 def attempt(mode, extra, env, ck_dir, end):
-    """Start the trainer in one mode (train_jax.py for jax, train_xla.py for the rest) and see it to its first step.
-
-    Returns (process, None) once it trains, or (None, why) after stopping it, when it did not answer within START_MIN,
-    answered but made no step within FIRST_STEP_MIN, or exited first."""
     started, beat = os.path.join(ck_dir, "xla_started"), os.path.join(ck_dir, "xla_heartbeat")
     for f in (started, beat):
         try:
@@ -172,10 +144,6 @@ def attempt(mode, extra, env, ck_dir, end):
 
 
 def watch(p, ck_dir):
-    """Watch a training trainer to its end. Returns (exit code, why the watchdog stopped it or None).
-
-    A trainer that wrote its summary in this attempt has finished whatever its exit code, since the runtime's teardown
-    can abort after everything is saved, and it must never be taken for a crash and started again."""
     beat, summ = os.path.join(ck_dir, "xla_heartbeat"), os.path.join(ck_dir, "xla_summary.json")
     finished = lambda: os.path.exists(summ) and os.path.getmtime(summ) >= p.t0  # noqa: E731
     while p.poll() is None:
@@ -191,7 +159,7 @@ def watch(p, ck_dir):
             return p.returncode if p.returncode is not None else -9, f"no step for {STALL_MIN:.0f} minutes"
     rc = p.wait()
     if rc != 0:
-        kill_tree(p)                              # whatever of it is left
+        kill_tree(p)
         if finished():
             say(f"the trainer exited {rc} after writing its summary: finished")
             rc = 0
@@ -219,7 +187,6 @@ def main():
         + ", ".join(sorted({os.path.basename(p).split('_')[0] for p in glob.glob(os.path.join(shards, '*.bin'))})))
     ensure_torch_xla(MODE == "tpu")
     sh(f"{sys.executable} -m pip install -q chess", check=False)
-    # the main run's settings (autostart.json, passed in by the pusher), then this session's
     env = dict(os.environ)
     run_env = json.load(open(os.path.join(CODE, "train_env.json")))
     env.update({k: str(v) for k, v in run_env.items()})
@@ -227,7 +194,7 @@ def main():
                PYTHONUNBUFFERED="1", DP_DOWN_KEYS=os.path.join(ck_dir, "prefix_selfplay_keys.npy")
                if os.path.exists(os.path.join(ck_dir, "prefix_selfplay_keys.npy")) else "",
                XLA_SECONDS=str(int(TIME_BUDGET - (time.time() - T0) - min(1200, 0.15 * TIME_BUDGET))))
-    sess = os.path.join(CODE, "session.json")   # this session's extras from the controller (a cooled copy)
+    sess = os.path.join(CODE, "session.json")
     if os.path.exists(sess):
         extra = json.load(open(sess))
         if extra.get("cool_min"):
@@ -242,19 +209,17 @@ def main():
         env.update(PJRT_DEVICE="TPU")
         chain = MODES
     else:
-        # One replica, since XLA's CPU backend runs replicas as threads of one process, which share train_av's module
-        # state and deadlock at the first gradient average. This tests everything but the averaging itself.
+        # one replica. XLAs cpu backend runs replicas as threads of one process, which
+        # share train_avs module state and deadlock at the first gradient average
         env.update(PJRT_DEVICE="CPU", CPU_NUM_DEVICES="1", XLA_LOG_EVERY="5", XLA_SAVE_MIN="3", XLA_MIN_SPS="0")
         chain = [("single", {})]
     end = T0 + TIME_BUDGET - min(1200, 0.15 * TIME_BUDGET)    # the trainer is done by then, the rest packs and saves
     say(f"training for {(end - time.time()) / 3600:.2f}h")
     lab = start_labelling(int(end - time.time()))
-    # Try every way to train, best first, until one trains. A mode that cannot start, or starts and never steps, is
-    # stopped and the next is tried, so only a session where none trains comes home without a checkpoint.
+    # try every way to train, best first, until one trains
     attempts = []
 
     def first_that_trains(i, t_from, note=""):
-        """The ways from chain[i] on, in turn, until one trains. Returns (process, its index) or (None, None)."""
         for j in range(i, len(chain)):
             mode, extra = chain[j]
             if time.time() - t_from > GIVE_UP_MIN * 60 or end - time.time() < 1800:
@@ -268,9 +233,8 @@ def main():
         return None, None
 
     p, i = first_that_trains(0, time.time())
-    # The watchdog stops a trainer with no step for STALL_MIN rather than leave it holding an idle TPU. A trainer that
-    # crashes or stalls with half an hour left is restarted from its own last save, up to RESTARTS times, in the same
-    # mode if it had saved since it started, otherwise in the next mode.
+    # stop a trainer with no step for STALL_MIN rather than hold an idle TPU.
+    # one that crashes with half an hour left restarts from its own last save
     ck = os.path.join(ck_dir, "ckpt_mayfly_last.pt")
     why, rc, restarts = None, (None if p else 1), 0
     while p is not None:

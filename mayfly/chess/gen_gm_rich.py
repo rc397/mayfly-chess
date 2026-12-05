@@ -1,17 +1,3 @@
-"""Label real tournament positions from TWIC with Stockfish, in gen_chess_rich.py's record format.
-
-A corpus from Stockfish's own play never shows the model the positions humans actually reach. The Week
-in Chess archives hold millions of titled classical games. At 5 ms a position the labels are much
-shallower than earlier corpora, so they go to their own folder, which keeps shallow-but-many against
-deep-but-few a measurable comparison.
-
-    python chess/gen_gm_rich.py [MAX_POS] [MOVETIME] [WORKERS] [TOPK]
-    python chess/gen_gm_rich.py 100000000 0.005 20 5
-    env SRC=twic, OUT=rich5, MIN_ELO=2200, SKIP_PLIES=8, STRIDE=2
-
-SKIP_PLIES drops the opening moves, which repeat across thousands of games. STRIDE labels every Nth
-position, for more variety per unit of Stockfish time.
-"""
 import os, sys, glob, json, random, time
 import chess, chess.engine, chess.pgn
 from multiprocessing import Process
@@ -81,7 +67,6 @@ def label(eng, board):
 
 
 def strong_enough(game):
-    """Titled-level classical only. Missing ratings are rejected rather than assumed."""
     h = game.headers
     try:
         w, b = int(h.get("WhiteElo", 0) or 0), int(h.get("BlackElo", 0) or 0)
@@ -96,7 +81,6 @@ def strong_enough(game):
 
 
 def worker(wid, files, quota):
-    """One Stockfish, single threaded, its own shard, appends so it can resume."""
     out_p = os.path.join(OUT, f"gm5_{wid}.jsonl")
     done = 0
     if os.path.exists(out_p):

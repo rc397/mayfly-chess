@@ -1,16 +1,3 @@
-"""Run the corpus downloads one at a time, in order, resumably.
-
-Parallel transfers saturate the link and break the long Lichess stream, so the jobs run in turn.
-    1  chessbench   waits for the already running ChessBench converters to reach TARGET
-    2  lichess      lz_parallel.py, which resumes at its recorded line
-    3  syzygy       about 150 GB of six-piece tablebases
-Each job is resumable on its own. The queue's state file records which have finished, and a restart
-picks up at the first that had not.
-
-    python chess/dlqueue.py            run the queue
-    python chess/dlqueue.py status     what is done and what is next
-    env TARGET=10e9, POLL=120, STATE (queue state file), SKIP_WAIT=0
-"""
 import os, sys, json, glob, time, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import paths
@@ -60,12 +47,11 @@ def chessbench_running():
 
 
 def wait_for_chessbench():
-    """Done when the target is reached, or when every converter has exited on its own."""
     while True:
         n, live = av_pairs(), chessbench_running()
         if n >= TARGET:
-            # the converters overshoot slightly and then exit, so give them a little time to finish,
-            # but do not wait forever on a wedged one
+            # the converters overshoot slightly and then exit, give them
+            # a little time but dont wait forever on a wedged one
             print(f"  chessbench reached {n:,.0f} action values, "
                   f"letting {live} converter(s) finish", flush=True)
             for _ in range(20):
@@ -97,7 +83,6 @@ def run(script, env=None, log=None):
 
 JOBS = [
     ("chessbench", lambda: wait_for_chessbench()),
-    # lz_parallel fans out across the cores and waits for all its workers
     ("lichess", lambda: run("lz_parallel.py", {"WORKERS": E("LZ_WORKERS", "26")},
                             "lz_parallel.log")),
     ("syzygy", lambda: run("syzygy.py", {"MAX_MBPS": E("SYZYGY_MBPS", "0")}, "syzygy.log")),

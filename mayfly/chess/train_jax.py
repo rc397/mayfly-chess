@@ -1,36 +1,3 @@
-r"""train_jax continues the main training run on a TPU in JAX, one process driving every chip.
-
-torch_xla (train_xla.py) silently runs untranslatable ops on the CPU or stops the step to read values back, and
-with a process per chip every chip must make the same collective calls in the same order. JAX compiles the whole
-step once, rejects at compile time what the TPU cannot run, and drives all chips from one process with the batch
-split across them.
-
-The network is ChessNet's arithmetic for every head the main run trains. The losses are step_batch's with its
-weights and detach schedules. The update is torch's AdamW (decoupled weight decay per group, bias correction from
-each parameter's own step count) after train_av's clip to norm 1 and skip rule (no update when the norm is not
-finite or over 50), then the policy is recentred. The rate is train_av's lr_at times XLA_LR_SCALE (default the
-square root of the batch multiple). The checkpoint is read and written in train_av's exact format with the GPU
-trainer's optimizer flags kept, so it resumes from it as from its own. kaggle_train.py watches the same files
-train_xla.py writes (xla_started, xla_heartbeat, xla_summary.json).
-
-  data        LOADERS worker processes, each running train_av's own loaders on its own seed, hand whole batches
-              over a queue.
-  one trunk   a chip's action-value rows and position rows go through the trunk together, as in step_batch. The
-              host lays each chip's share of both side by side, so only the gradient sum moves between chips.
-  precision   bfloat16 matrix products accumulating in float32. Weights, moments, every softmax, layer norm and
-              loss in float32. XLA_DTYPE=float32 for the equivalence tests.
-  iterations  a step is chips x XLA_BATCH_X GPU batches and adds that many to `it`, as in train_xla.py. Trained
-              hours advance by samples over RIG_POS_PER_HOUR.
-  saves       at step XLA_PROOF_STEP, every XLA_SAVE_MIN minutes and at the end. XLA_COOL_MIN cools a copy at the
-              end (train_av's cool_factor), written as ckpt_cooled_last.pt. Every XLA_VAL_MIN minutes the weights
-              alone go into val_pts/, to be validated on a GPU machine (val_point.py).
-
-  python chess/train_jax.py
-  env: train_av's (CKPT_DIR, SHARDS, TAG, AV_BSZ, POL_BSZ, the shares, heads and weights), XLA_SECONDS, XLA_SAVE_MIN=30,
-       XLA_PROOF_STEP=40, XLA_COOL_MIN=0, XLA_LR_SCALE=, XLA_BATCH_X=1, XLA_LOG_EVERY=200, XLA_MIN_SPS=500,
-       XLA_MAX_STEPS=0, XLA_DTYPE=bfloat16, RIG_POS_PER_HOUR=972000, LOADERS (worker processes), DATA_SEED,
-       XLA_VAL_MIN=30 (0 for none)
-"""
 import json
 import math
 import os
@@ -47,11 +14,7 @@ P_KEYS = ("ids", "cast", "hm", "ep", "pol", "val", "mat", "king", "pawns", "mob"
 INTS = {"ids", "hm", "ep", "mv"}
 
 
-# ------------------------------------------------------------------------------------------------ the data
-
 def slices(total_av, total_pol):
-    """train_av's split of a step's rows into action values (the ChessBench rest, route 1, Lichess deep, deep
-    second) and positions (the rest, the moves-left rows)."""
     import train_av as T
     S = T.SHARDS
     has = lambda p: any(f.startswith(p + "_") for f in os.listdir(S))  # noqa: E731
@@ -63,12 +26,6 @@ def slices(total_av, total_pol):
 
 
 def make_loaders(seed, sizes):
-    """train_av's loaders at this session's slice sizes, as train_xla.py builds them for one replica.
-
-    Each worker's pools get a different size. Every loader refills its shuffle pool from disk when it runs out, and
-    with every worker started together at the same pool size they all refilled at once. On Kaggle's dataset disk the
-    steps then waited 50 to 100 ms for data every minute or so (about 11,000 samples a second against the chips'
-    11,900). Pools of 0.75 to 1.25 times the default, drawn from the worker's seed, keep the refills apart."""
     import train_av as T
     from data_av import AVLoader
     from data_packed import PackedLoader
@@ -95,8 +52,6 @@ def make_loaders(seed, sizes):
 
 
 def next_batch(avs, pols, p_keys):
-    """One whole batch as numpy arrays, in step_batch's order (action values as the rest, route 1, Lichess, deep
-    second, then positions as the rest and the moves-left rows)."""
     a = [np.concatenate(z) for z in zip(*[[t.numpy() for t in L.next()] for L in avs])]
     p = [np.concatenate(z) for z in zip(*[[t.numpy() for t in L.next()] for L in pols])]
     batch = {"a_" + k: (v.astype(np.int32) if k in INTS else v) for k, v in zip(A_KEYS, a)}
@@ -105,7 +60,6 @@ def next_batch(avs, pols, p_keys):
 
 
 def loader_worker(seed, sizes, out_q, stop):
-    """One worker process, putting whole batches onto out_q until told to stop."""
     import torch
     torch.set_num_threads(int(E("LOADER_THREADS", 1)))     # sixteen workers each with a thread a core crowd out
     avs, pols, p_keys = make_loaders(seed, sizes)
@@ -120,9 +74,6 @@ def loader_worker(seed, sizes, out_q, stop):
 
 
 def to_chips(batch, nd):
-    """The inputs both kinds of row share (the board), each chip's action-value rows then its position rows, so a
-    chip's share of the trunk is its own share of both. The targets stay in their own order, which splits over the
-    chips the same way."""
     out = {}
     for k in ("ids", "cast", "hm", "ep"):
         a, p = batch["a_" + k], batch["p_" + k]
@@ -135,11 +86,7 @@ def to_chips(batch, nd):
     return out
 
 
-# ------------------------------------------------------------------------------------------------ the network
-
 def make_loss(cfg, dtype="bfloat16"):
-    """loss(P, X, flags) -> (total, parts), step_batch's objective on a batch laid out by to_chips, for nd chips.
-    P is the model's state dict as arrays under torch's own names and layouts (a Linear's weight is (out, in))."""
     import jax
     import jax.numpy as jnp
     from moves import IDX_PROMO, N_FROMTO, UNDERPROMOTIONS
@@ -220,7 +167,6 @@ def make_loss(cfg, dtype="bfloat16"):
         return -(hl_gauss(t, logits.shape[-1]) * jax.nn.log_softmax(logits, -1)).sum(-1).mean()
 
     def keep(flag, x):
-        """x with its gradient cut while flag is 1, for train_av's detach schedules without a recompile."""
         return flag * sg(x) + (1.0 - flag) * x
 
     def loss(P, X, flags):
@@ -270,16 +216,10 @@ def make_loss(cfg, dtype="bfloat16"):
 
 
 def frozen_names(names, weights):
-    """Parameters step_batch's loss never reaches, which torch's AdamW leaves alone (no weight decay, no moments,
-    no step). That is the scalar value head while W_V is 0, its only conditional term. Every other head is added
-    unconditionally, so it gets a gradient, zero or not, and steps."""
     return {n for n in names if n.startswith("value.")} if not weights["v"] else set()
 
 
 def make_step(loss, wd, betas, eps, frozen=()):
-    """step(state, X, lr, flags) -> (state, metrics). The gradient of `loss`, train_av's clip to norm 1 and skip
-    rule, torch's AdamW per parameter (decoupled weight decay wd[name], bias correction from each parameter's own
-    step count) except the frozen ones, then the policy recentred. A skipped step changes only the count of skips."""
     import jax
     import jax.numpy as jnp
     b1, b2 = betas
@@ -313,12 +253,7 @@ def make_step(loss, wd, betas, eps, frozen=()):
     return step
 
 
-# ------------------------------------------------------------------------------------------------ the checkpoint
-
 def layout(ck, cfg_env):
-    """train_av's model and optimizer as named arrays, the parameters in its optimizer's order (the trunk's matrices,
-    the trunk's vectors, then the attention, distributional and moves-left heads, each a group) with each one's
-    group, moments and step count. Built from ChessNet itself, so the order is the module's."""
     import torch
     from chess_net import ChessNet
     c = cfg_env
@@ -356,9 +291,6 @@ def layout(ck, cfg_env):
 
 
 def to_checkpoint(ck, groups, P, M, V, S, lr, keep_state):
-    """The arrays back in train_av's format. The model's state dict in its own order (buffers as loaded), and the
-    optimizer's state under its indices with the checkpoint's own groups and flags and the current rate. Only
-    parameters in keep_state get optimizer state, as torch's own state dict holds only the ones it stepped."""
     import torch
     model = {}
     for k, v in ck["model"].items():
@@ -375,11 +307,7 @@ def to_checkpoint(ck, groups, P, M, V, S, lr, keep_state):
     return model, {"state": state, "param_groups": groups_out}
 
 
-# ------------------------------------------------------------------------------------------------ the run
-
 def cpus():
-    """CPUs this process may really use, from its affinity and the container's quota where there is one (Kaggle's
-    TPU host shows 224 cores to os.cpu_count and gives the container 48)."""
     n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     try:
         quota, period = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
@@ -391,7 +319,6 @@ def cpus():
 
 
 def get_batch(q, workers):
-    """The next batch, or an error if every worker has died, never a silent wait."""
     import queue as _q
     while True:
         try:
@@ -425,10 +352,8 @@ def run():
     if sizes[0] % 1 or av_tot % nd or pol_tot % nd:
         raise SystemExit(f"a step's {av_tot} + {pol_tot} rows do not split over {nd} chips")
     data_seed = int(E("DATA_SEED") or int.from_bytes(os.urandom(4), "little"))
-    # One worker makes about 2,800 samples a second and they add up. Eight were enough on average but not
-    # through their pool refills, when a session waited for data every minute or so. So sixteen within the
-    # container's CPUs (48 on Kaggle's TPU host), each on one torch thread, and a queue of four batches a worker
-    # (about five seconds of training) to ride out a refill.
+    # one worker makes about 2,800 samples a second. eight were enough on average but
+    # not through their pool refills, so sixteen and a queue of four batches a worker
     nw = int(E("LOADERS") or max(2, min(16, cpus() // 3)))
     ctx = mp.get_context("spawn")
     q = ctx.Queue(maxsize=max(8, 4 * nw))
@@ -503,8 +428,8 @@ def run():
         torch.save(obj, path + ".part")
         os.replace(path + ".part", path)
 
-    # A point on the curve every XLA_VAL_MIN minutes: the weights alone, about a third of a full save, into
-    # val_pts/. A GPU machine runs val_point.py on each once the session's output is home.
+    # a point on the curve every XLA_VAL_MIN minutes, the weights
+    # alone. a gpu machine runs val_point.py on each later
     val_dir = os.path.join(T.CKPT_DIR, "val_pts")
 
     def snapshot():
@@ -519,9 +444,8 @@ def run():
     def put(b):
         return jax.device_put(to_chips(b, nd), dat)
 
-    # The next batches already on the chips. A thread takes each batch off the queue (unpickling about
-    # 11 MB), lays it out for the chips and copies it to them while the current step runs, so the step loop only
-    # picks up a batch that is there. Its errors (every loader dead) come back to the loop.
+    # a thread takes each batch off the queue and copies it to the chips while
+    # the current step runs, so the step loop only picks up a batch thats there
     import queue as _queue
     import threading
     ready = _queue.Queue(maxsize=int(E("PREFETCH", 3)))

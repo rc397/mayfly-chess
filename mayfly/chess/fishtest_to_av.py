@@ -1,17 +1,3 @@
-"""Convert Stockfish's long time control games from Fishtest (official-stockfish/fishtest_pgns) to action-value rows.
-
-Every move in these PGNs carries Stockfish's evaluation and depth from the mover's side, as in
-{-0.91/21 1.749s}. Each position gives one row in deep_label's format, the move Stockfish played valued
-on ChessBench's win-probability curve (a mate as certain). In one sample the median depth was 23 against
-about 13 for ChessBench's labels. There is only one move per position, so these fs_* rows can deepen the
-action-value slice but do not cover bad moves.
-
-WORKERS processes each turn one PGN file into a temporary run of rows. The parent appends each finished
-run to the fs series and records the file in a ledger, so a stopped run resumes. A position repeated
-within a game is written once.
-
-    python chess/fishtest_to_av.py      env SRC (PGN folder), OUT (shard folder), WORKERS=4, MIN_DEPTH=0, WORK
-"""
 import glob
 import gzip
 import math
@@ -40,7 +26,6 @@ EVAL = re.compile(r"^\s*([+-]?)(M?)(\d+(?:\.\d+)?)/(\d+)")
 
 
 def win_prob(sign, mate, number):
-    """The mover's chance of winning from a fishtest comment's evaluation (pawns, or M for a mate)."""
     if mate:
         return 0.0 if sign == "-" else 1.0
     cp = float(number) * 100.0 * (-1.0 if sign == "-" else 1.0)
@@ -48,7 +33,6 @@ def win_prob(sign, mate, number):
 
 
 def convert(path):
-    """One PGN file to a temporary run of rows. Returns (path, run file, games, rows, skipped)."""
     import chess.pgn
     from encode import board_to_ids, clock_and_ep
     from moves import move_to_idx

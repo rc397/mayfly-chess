@@ -1,17 +1,3 @@
-"""
-train_chess_race compares the tropical encoder with a transformer encoder on identical chess data.
-
-Same rich/*.jsonl stream, multi-task loss, optimiser, learning rate, batch order (the data RNG is seeded
-the same for both) and held-out split. Only the encoder differs, and parameter counts match to within a
-percent. Chess suits the tropical algebra because negamax is a maximum over moves of a sum along a line,
-which is the tropical semiring itself.
-
-  python chess/train_chess_race.py [ITERS] [BSZ] [D] [LAYERS]
-  env: ARCH=trop|ctrl   (one architecture per run, run both to race)
-       VAL_EVERY=500  VAL_BATCHES=20  LR=3e-4  TAG=...
-
-Every 20th line of the stream is held out for validation and never trained on.
-"""
 import os, sys, glob, json, time, random
 import numpy as np, torch, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,8 +6,6 @@ from chess_net import ChessNet, board_to_ids, move_to_idx, N_MOVES
 from mayfly_chess import MayflyChessNet, matched_dff_h
 
 E = os.environ.get
-# Corpus folders, comma separated. "rich" is Stockfish self-play at 100 to 200ms and "rich5" is
-# tournament positions labelled at 5ms. List both to train on the union.
 RICH = [os.path.join(HERE, d) for d in os.environ.get("DATA", "rich").split(",")]
 ITERS = int(sys.argv[1]) if len(sys.argv) > 1 else 4000
 BSZ = int(sys.argv[2]) if len(sys.argv) > 2 else 128
@@ -57,8 +41,6 @@ def encode(rec):
 
 
 def stream(want_val, seed):
-    """Deterministic stream. want_val picks the held-out slice. The seed is fixed per split, so both
-    architectures see the same records in the same order."""
     rng = random.Random(seed)
     while True:
         files = sorted(f for d in RICH for f in glob.glob(os.path.join(d, "*.jsonl")))
@@ -117,7 +99,6 @@ def validate(model, vgen, n):
 
 
 def main():
-    """The training run, kept in a function so other scripts can import the helpers above."""
     if ARCH == "trop":
         dff_h = matched_dff_h(D, H)
         model = MayflyChessNet(d=D, layers=LAYERS, dff_h=dff_h, H=H).to(device)

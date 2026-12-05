@@ -1,17 +1,3 @@
-"""
-train_chess_long runs an architecture until its loss stops improving, not to a fixed step count.
-
-At a shared step count one architecture may be settled while the other is still improving fast, so
-each runs until its own loss crawls. Same data, same order, matched parameters.
-
-  - warmup then a constant learning rate, so convergence belongs to the model and not the schedule
-  - stop when the best loss improves by less than CRAWL_THRESH over CRAWL_WINDOW evaluations
-  - resume from the last checkpoint after a crash or reboot
-  - a JSON history so the convergence rate can be compared, not just the endpoint
-
-  python chess/train_chess_long.py [ITERS] [BSZ] [D] [LAYERS]
-  env: ARCH=trop|ctrl TAG=... LR=3e-4 VAL_EVERY=1000 CRAWL_WINDOW=10 CRAWL_THRESH=0.05 MAX_HOURS=7
-"""
 import os, sys, glob, json, time, math, random
 import numpy as np, torch, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,8 +6,7 @@ from chess_net import ChessNet, board_to_ids, move_to_idx, N_MOVES
 from mayfly_chess import MayflyChessNet, matched_dff_h
 
 E = os.environ.get
-# Corpus folders, comma separated. "rich" is Stockfish self-play at 100 to 200ms and "rich5" is
-# tournament positions labelled at 5ms. List both to train on the union.
+# rich is stockfish self-play at 100 to 200ms, rich5 is tournament positions labelled at 5ms
 RICH = [os.path.join(HERE, d) for d in os.environ.get("DATA", "rich").split(",")]
 ITERS = int(sys.argv[1]) if len(sys.argv) > 1 else 150000
 BSZ = int(sys.argv[2]) if len(sys.argv) > 2 else 128
@@ -36,27 +21,21 @@ NHEAD = int(E("NHEAD", 0)) or max(4, D // 64)   # control attention heads
 FF_MULT = float(E("FF_MULT", 4.0))    # control feed-forward multiplier
 DROPOUT = float(E("DROPOUT", 0.1))    # control dropout (TransformerEncoderLayer default)
 LR = float(E("LR", 3e-4))
-# Fixed seed for the initialisation, so an ablation compares arms and not seeds. The data order is
-# also fixed across arms.
+# fixed seed for the init, so an ablation compares arms and not seeds
 SEED = int(E("SEED", 0))
-# Without these the mixer read 7 to 27 of 65 squares, averaging the board rather than selecting.
-# LEARN_TS gives the square-stage contraction its own learned temperature, calibrated on real scores
-# at init to TS_TARGET squares. MIX_NORM rescales the centred mixer output, which otherwise wrote only
-# 14 to 26 percent of the residual.
+# without these the mixer read 7 to 27 of 65 squares, averaging the board rather than selecting
 LEARN_TS = E("LEARN_TS", "0") == "1"
 MIX_NORM = E("MIX_NORM", "0") == "1"
 TS_TARGET = float(E("TS_TARGET", 4.0))
-# TS_FIX calibrates selectivity to TS_TARGET and then freezes it, so the number of squares read is an
-# independent variable.
 TS_FIX = E("TS_FIX", "0") == "1"
-# A max-plus trunk sends its gradient to one input per unit, so the trunk's gradients are sparse and
-# spiky and one global clip would drag the heads down too. Zero means share the trunk's value.
+# a max-plus trunk sends its gradient to one input per unit, so its gradients
+# are sparse and spiky and one global clip would drag the heads down too
 LR_HEAD = float(E("LR_HEAD", 0))
 CLIP = float(E("CLIP", 1.0))
 CLIP_HEAD = float(E("CLIP_HEAD", 0))
 VAL_EVERY = int(E("VAL_EVERY", 1000))
 VAL_BATCHES = int(E("VAL_BATCHES", 20))
-# Stop when the loss crawls, not after a fixed budget.
+# stop when the loss crawls, not after a fixed budget
 CRAWL_WINDOW = int(E("CRAWL_WINDOW", 10))     # evaluations to look back over
 CRAWL_THRESH = float(E("CRAWL_THRESH", 0.05)) # nats of improvement over that window that count as still moving
 MAX_HOURS = float(E("MAX_HOURS", 7.0))        # wall-clock safety cap
@@ -152,7 +131,6 @@ def validate(model, n):
 
 
 def warm(it):
-    """Warmup, then constant. A decay tied to a step budget can stop progress and look like convergence."""
     return (it + 1) / WARMUP if it < WARMUP else 1.0
 
 
@@ -162,8 +140,8 @@ def lr_at(it):
 
 torch.manual_seed(SEED)
 if ARCH == "trop":
-    # matched_dff_h assumes a control with a 4x feed-forward. Against the swept 2x control that gives
-    # tropical 40 percent more parameters, so DFF_H overrides it.
+    # matched_dff_h assumes a control with a 4x feed-forward. against the
+    # swept 2x control that gives tropical 40 percent more parameters
     dff_h = int(E("DFF_H", 0)) or matched_dff_h(D, H)
     model = MayflyChessNet(d=D, layers=LAYERS, dff_h=dff_h, H=H, T=T_TROP, sc=SC_TROP,
                            learn_ts=LEARN_TS, mix_norm=MIX_NORM).to(device)
@@ -176,21 +154,18 @@ else:
             m.p = DROPOUT
     label = f"CONTROL transformer (nhead={NHEAD} ff={FF_MULT}x drop={DROPOUT})"
 
-# Everything needed to rebuild this model. Head count and temperature change no tensor shape, so a
-# loader that guessed them would silently build the wrong model.
+# head count and temperature change no tensor shape, so a loader
+# that guessed them would silently build the wrong model
 CFG = {"arch": ARCH, "d": D, "layers": LAYERS, "H": H, "T": T_TROP, "sc": SC_TROP,
        "learn_ts": LEARN_TS, "mix_norm": MIX_NORM, "ts_target": TS_TARGET,
        "nhead": NHEAD, "ff_mult": FF_MULT, "dropout": DROPOUT,
        "lr": LR, "lr_head": LR_HEAD or LR, "clip": CLIP, "clip_head": CLIP_HEAD or CLIP}
 
-# The heads are ordinary linear maps and the trunk is not. With one learning rate and one shared clip
-# the trunk's spiky gradients throttled the heads, so they get their own groups.
 HEAD_ROOTS = {"policy", "value", "h_material", "h_king", "h_pawns", "h_mob", "h_bishop", "ln"}
 named = list(model.named_parameters())
 is_head = lambda n: n.split(".")[0] in HEAD_ROOTS
-# No weight decay on scalars and vectors. Besides norm gains and biases this matters for the learned
-# mixer temperature, which is stored as a log, so decay would pull the temperature toward one and back
-# to blending. Applied to both architectures.
+# no weight decay on scalars and vectors. the mixer temperature is
+# stored as a log, decay would pull it toward one and back to blending
 groups = []
 for tag, base in (("trunk", LR), ("head", LR_HEAD or LR)):
     want_head = tag == "head"
@@ -213,8 +188,8 @@ if RESUME and os.path.exists(LAST):
     try:
         opt.load_state_dict(ck["optim"])
     except ValueError as e:
-        # older checkpoints have one parameter group and cannot load into two. Fresh moments cost
-        # a few hundred steps, better than refusing to resume.
+        # older checkpoints have one parameter group and cant load into two.
+        # fresh moments cost a few hundred steps, better than refusing to resume
         print(f"optimiser state not loadable ({e}); continuing with fresh moments", flush=True)
     for g, src in zip(opt.param_groups, groups):
         g["base_lr"] = src["base_lr"]    # param_groups survive a load, the extra keys may not
@@ -250,7 +225,6 @@ for it in range(start_it, ITERS + 1):
         v = validate(model, VAL_BATCHES)
         mix = None
         if ARCH == "trop":
-            # selectivity is logged beside the loss on every evaluation
             mb = make_batch(stream(True, 7), 64)
             st = model.mixer_stats(mb[0], mb[1])
             mix = {"width": [round(s["width"], 2) for s in st],
@@ -260,7 +234,6 @@ for it in range(start_it, ITERS + 1):
         hist.append({"it": it, **v, "lr": lr_at(it), "t": round(time.time() - t0, 1),
                      **({"mix": mix} if mix else {})})
         json.dump(hist, open(HIST, "w"), indent=1)
-        # how much the best has improved over the last CRAWL_WINDOW evaluations
         pol = [h["policy"] for h in hist]
         gain = (min(pol[:-CRAWL_WINDOW]) - min(pol)) if len(pol) > CRAWL_WINDOW else None
         if v["policy"] < best_val - 1e-4:

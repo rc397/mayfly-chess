@@ -1,36 +1,3 @@
-"""Hand the main training run to a Kaggle TPU session and take it back, one pass per run.
-
-Run it regularly, for example every ten minutes from a scheduler. One cycle has four phases.
-    idle      switched on (train_tpu.on), the weekly TPU quota has MIN_QUOTA_H left, the code and data
-              datasets are ready on Kaggle, and no other TPU run is out
-    pushing   the latest local save goes up as a new version of the checkpoint dataset and kaggle_train.py is
-              pushed on the TPU for the quota left, at most SESSION_H. Local training is not paused yet, since
-              the queue for a TPU can take many hours.
-    out       when the session starts, the main run is paused as cooldown.py does (training.paused, which stops
-              supervise.py restarting it, plus this controller's marker) and the trainer stopped, so the local
-              GPU is free for testing while the TPU trains
-    home      the new checkpoint is downloaded and checked (it loads, its iteration is past both the one handed
-              over and the local one, its weights are finite, and ckpt_score.py does not find it worse). The
-              local checkpoint is kept beside it (.pre_tpu_<run>), the new one put in its place, and the pause
-              lifted, so supervise.py resumes from where the TPU left off. A failed session or a checkpoint that
-              fails the check lifts the pause with the local checkpoint untouched.
-
-A pause this controller did not make (training.paused without its marker) is never touched, and nothing starts
-while one is in place, unless train_tpu.while_paused exists too. Then the session runs, its checkpoint is swapped
-in at home, and the pause stays.
-
-train_cool.json ({"minutes": 60}, used by the next push) asks the session to save the main run, then cool a copy
-for those minutes (XLA_COOL_MIN). At home the main run resumes from the uncooled checkpoint and the cooled copy is
-exported as cooldown.py would (COOL_OUT/tpu_<run>/v5_raw.pt and v5_cooled.pt, next_candidate.json).
-
-With train_label.on the spare host cores label positions while the TPU trains. When a cycle starts kaggle_label.py
-is asked for a batch (trainlab/request.json, about TRAIN_LABEL_PER_HOUR positions per session hour), the batch
-rides in the code dataset with label.json, kaggle_train.py runs kaggle_kernel.py on the spare cores, and when the
-session is home its results are handed back (trainlab/done.json) for kaggle_label.py to read in.
-
-    python chess/kaggle_train_ctl.py         one pass
-    env KAGGLE_DIR, CKPT_DIR, TRAIN_SESSION_H=8.5, TRAIN_MIN_QUOTA_H=1.5, KAGGLE_USER
-"""
 import json
 import os
 import re
@@ -130,8 +97,6 @@ def ready():
 
 
 def check(path, handed):
-    """Check the checkpoint from the TPU. It must load, carry everything train_av resumes from, have moved past the
-    iteration it was handed, and have finite weights. Returns (ok, why)."""
     import torch
     try:
         ck = torch.load(path, map_location="cpu", weights_only=False)
@@ -153,13 +118,6 @@ SCORE_TOL = float(E("TPU_SCORE_TOL", 0.005))
 
 
 def never_worse(got):
-    """Refuse a TPU checkpoint that scores worse than the local one.
-
-    The TPU trains at eight times the batch with a scaled rate and different numerics, so a session can train and
-    still leave the network worse. Both checkpoints are scored on the same frozen held-out batches (ckpt_score.py,
-    on the local GPU, which the paused run has left free). The TPU's is refused when it is worse by more than
-    SCORE_TOL on at least two of ChessBench's q, the legal policy and route 1's dp_q. A scoring error is reported and
-    does not block. Returns (ok, note)."""
     out, r = os.path.join(BASE, "score_last.json"), None
     try:
         r = subprocess.run([sys.executable, os.path.join(HERE, "ckpt_score.py"), out, got, LAST],
@@ -176,7 +134,6 @@ def never_worse(got):
 
 
 def label_back(batch, ok, d=None):
-    """Tell kaggle_label.external() how a shipped batch ended, read its results from d, or give it back."""
     os.makedirs(EXT, exist_ok=True)
     with open(os.path.join(EXT, "done.json"), "w", encoding="utf-8") as fh:
         json.dump({"batch": batch, "ok": bool(ok), "dir": d}, fh)
@@ -184,8 +141,6 @@ def label_back(batch, ok, d=None):
 
 
 def ship_label():
-    """The ready batch (if any) into the code dataset's folder with label.json, or the folder cleared of one. Returns
-    the batch id shipped, or None."""
     import glob
     for f in glob.glob(os.path.join(CODE_DIR, "b*.txt")) + [os.path.join(CODE_DIR, "label.json")]:
         try:
@@ -202,13 +157,11 @@ def ship_label():
     return r["batch"]
 
 
-COOL_ASK = os.path.join(BASE, "train_cool.json")   # {"minutes": 60}, the next session ends with a cooled copy, once
+COOL_ASK = os.path.join(BASE, "train_cool.json")   # the next session ends with a cooled copy, once
 COOL_OUT = E("COOL_OUT", paths.under("cool"))
 
 
 def ship_cool():
-    """The cooled copy asked for (train_cool.json, used once) into session.json beside the code, or session.json
-    cleared. Returns the minutes, or 0."""
     p = os.path.join(CODE_DIR, "session.json")
     try:
         os.remove(p)
@@ -222,10 +175,6 @@ def ship_cool():
 
 
 def export_candidate(main_ck, cooled_ck, run):
-    """Export the TPU's cooled copy as cooldown.py writes one.
-
-    v5_raw.pt (the main run's weights it was cooled from) and v5_cooled.pt go in COOL_OUT/tpu_<run>, in the release
-    checkpoint format, with next_candidate.json pointing at them. The cfg is the main run's best checkpoint's."""
     import torch
     cfg = torch.load(os.path.join(CKPT_DIR, "ckpt_mayfly.pt"), map_location="cpu", weights_only=False).get("cfg", {})
     d = os.path.join(COOL_OUT, f"tpu_{run}")
@@ -252,8 +201,6 @@ LOCK = os.path.join(BASE, ".train_ctl.lock")
 
 
 def main():
-    """One pass, never two at once, or two passes could each push a session. A lock older than two hours was left
-    by a pass that died."""
     os.makedirs(BASE, exist_ok=True)
     try:
         fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -300,15 +247,15 @@ def one_pass():
             return
         req = os.path.join(EXT, "request.json")
         if os.path.exists(LABEL_ON) and not os.path.exists(rdy) and not os.path.exists(req):
-            os.makedirs(EXT, exist_ok=True)       # the labeller's next pass makes it, long before the push
+            os.makedirs(EXT, exist_ok=True)
             json.dump({"budget": int(LABEL_PER_HOUR * min(SESSION_H, left - 0.25))}, open(req, "w"))
         st.update(phase="pushing", quota_h=round(left, 2))
         save_state(st)
         say(f"handing the run to the TPU ({left:.1f}h of TPU quota left), local training goes on until the session starts")
         return
     if ph == "pushing":
-        # Local training is not paused here, since the queue for a TPU can take many hours. Its latest save goes up
-        # and it trains on until the session starts, and what it trains meanwhile gives way to the TPU's checkpoint.
+        # local training is not paused here, the queue for a TPU can
+        # take many hours. it trains on until the session starts
         import torch
         handed = int(torch.load(LAST, map_location="cpu", weights_only=False)["iter"])
         os.makedirs(CK_DS, exist_ok=True)
@@ -326,8 +273,8 @@ def one_pass():
         # the code folder is rebuilt from this checkout at every push, so the next session runs the current code
         import make_train_code
         make_train_code.build()
-        lab = ship_label()                     # a labelling batch rides in the code dataset, or none does
-        cool = ship_cool()                     # and a cooled copy at the end, when one was asked for
+        lab = ship_label()
+        cool = ship_cool()
         rc, out = kl.kaggle("datasets", "version", "-p", CODE_DIR, "-m", f"code, label {lab}, cool {cool}",
                             timeout=1800)
         for _ in range(60):
@@ -370,8 +317,7 @@ def one_pass():
     if ph == "out":
         s = status()
         if s == "running" and not st.get("rig_paused") and not (os.path.exists(PAUSED) and not os.path.exists(MARK)):
-            # The session has started, so local training stops and the GPU is free for testing. Whatever it trained
-            # since the handover gives way to the TPU's checkpoint when that is home.
+            # the session has started, so local training stops and the gpu is free for testing
             with open(PAUSED, "w", encoding="utf-8") as fh:
                 fh.write(time.strftime("%Y-%m-%d %H:%M") + " paused by kaggle_train_ctl.py: the TPU trains the run; "
                          "it lifts this itself when the TPU's checkpoint is home\n")
@@ -397,8 +343,8 @@ def one_pass():
         ok, why = (check(got, st["handed"]) if s in ("complete", "error") and os.path.exists(got)
                    else (False, f"ended {s}, no checkpoint"))
         if ok:
-            # never backwards, since local training went on while the session queued, so the TPU's checkpoint must
-            # be past the local one as well as past the one it was handed
+            # never backwards. local training went on while the session
+            # queued, so the TPUs checkpoint must be past the local one too
             import torch
             got_it = int(torch.load(got, map_location="cpu", weights_only=False)["iter"])
             rig_it = int(torch.load(LAST, map_location="cpu", weights_only=False)["iter"])
@@ -444,7 +390,6 @@ def one_pass():
                 except Exception as e:
                     cd = None
                     say(f"cooled copy not exported: {type(e).__name__}: {e}")
-                # Measure both copies while the GPU is still free (the main run stays paused until resume_rig below).
                 if cd:
                     try:
                         r = subprocess.run([sys.executable, os.path.join(HERE, "strength_probe.py"), "score",
@@ -462,8 +407,8 @@ def one_pass():
             resume_rig("the TPU session did not give a usable checkpoint")
             st.update(phase="idle", wait_until=time.time() + 3600)
             if (worse or (s in ("complete", "error") and not summ.get("steps"))) and os.path.exists(ON):
-                # A session that ran and never trained a step, or trained and made it worse, would do the same again
-                # with the same code, so the controller switches itself off until train_tpu.on is put back
+                # a session that never trained a step, or made it worse, would do the
+                # same again with the same code. so the controller switches itself off
 
                 held = ON[:-3] + f".held_{st['run']}"
                 os.replace(ON, held)

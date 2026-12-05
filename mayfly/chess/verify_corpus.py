@@ -1,15 +1,3 @@
-r"""
-verify_corpus checks that the packed shards are intact.
-
-It looks for the faults that would otherwise go unnoticed.
-  alignment     a file size that is not a whole number of records means a cut write
-  zero records  an unflushed buffer writes zeros, which decode as an empty board
-  legality      exactly one king per side. A shifted read almost never leaves two kings, so this one
-                test also catches truncation, misalignment and a wrong record size
-  ranges        piece ids 0 to 12, move indices under 4096, one to five moves per record
-
-  python chess/verify_corpus.py [DIR] [SAMPLE_PER_SHARD]
-"""
 import os, sys, glob
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

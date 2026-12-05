@@ -1,12 +1,3 @@
-"""Parse master PGNs into human-style records for an experimental human head.
-
-For each position, the move the featured player chose (the player the file is named for), tagged
-with player, ECO, rating, result and source. Only the featured player's moves are kept, so the style
-is theirs and not their opponents'. Files prefixed chesscom_ or lichess_ are tagged with that source.
-
-  python chess/parse_gm.py
-Input:  chess/gm_pgn/*.pgn    Output: chess/human/gm_<file>.jsonl
-"""
 import os, glob, json
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__))

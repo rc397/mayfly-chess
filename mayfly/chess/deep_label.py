@@ -1,27 +1,6 @@
-"""Label self-play positions with deep Stockfish action values for training (route 1).
-
-Each position's top MULTIPV moves (0 means every legal move) are scored by one Stockfish per core, with
-a budget per position of POSITION_SECONDS, POSITION_NODES or POSITION_DEPTH. MultiPV shares one search
-tree across the moves, so a 15 s budget per position searches far deeper than ChessBench's 50 ms per
-move. Labelling the top moves rather than all of them gives the moves that decide a position a deeper
-search (measured, the top five reached about seven plies deeper than every move at the same budget).
-Rows are written as 40-byte action-value records on ChessBench's win-probability curve.
-
-With HARD=1 a second job relabels MayFly's own mistakes deeper (see hard_positions.py).
-
-    python chess/deep_label.py [POSITIONS_FILE]
-    WATCH=1 keeps it running beside the generator, picking up new positions
-    env WORKERS=26, POSITION_SECONDS=15, MULTIPV=10, OUT (shard folder), PREFIX=dp,
-        POSITION_NODES=0 (a node budget instead), POSITION_DEPTH=0 (a depth for every line instead),
-        DEPTH_NODE_CAP=2000000000, STOCKFISH (else label_stockfish_path.txt, else stockfish_path.txt),
-        WORKERS_FILE, IN (positions file), STATE (place file),
-        HARD=1, HARD_NODES=24000000, HARD_SHARE=0.3, HARD_CHUNK, CHECK_NODES,
-        HARD_IN, CRIT_IN, HARD_STATE, CRIT_STATE (beside STATE), HARD_OUT=OUT
-"""
 import math, os, sys, json, time, queue as _queue, multiprocessing as mp
-# One BLAS thread, set before numpy loads. OpenBLAS reserves memory for every thread it might use,
-# about 0.78 GB of committed memory per worker on a 28-thread machine, and this file never multiplies
-# a matrix. The workers inherit the variable.
+# one BLAS thread, set before numpy loads. OpenBLAS reserves about 0.78 GB
+# per worker on a 28 thread machine and this file never multiplies a matrix
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import numpy as np
 import chess, chess.engine
@@ -36,32 +15,20 @@ WORKERS = int(E("WORKERS", 26))
 POSITION_SECONDS = float(E("POSITION_SECONDS", 15))
 MULTIPV = int(E("MULTIPV", 10))         # how many of a position's best moves are labelled, 0 is every legal move
 STATE = E("STATE", os.path.join(paths.SELFPLAY, ".labelled.json"))
-# Engine errors are logged here, each worker's first 20 a batch with the error and the position. Repeated
-# positions are blanked before the workers see them and also counted as failed, but are not logged.
 ERRORS = E("ERRORS", os.path.join(os.path.dirname(STATE), "label_errors.log"))
 SHARD = int(E("SHARD", 4_000_000))
-# How long the parent waits with no worker reporting before it decides an engine has wedged. Workers
-# report at least once a minute.
+# workers report at least once a minute, so this long with nothing means an engine has wedged
 STALL_MINUTES = float(E("STALL_MINUTES", 15))
-# A node budget instead of a clock. A time limit on a busy machine quietly gives shallower labels, while
-# a node budget labels fewer positions but never worse ones. About 6M nodes matches 15 s on a 24-worker
-# machine. 0, the default, keeps the clock.
+# a time limit on a busy machine quietly gives shallower labels, a node budget labels fewer
+# positions but never worse ones. about 6M nodes matches 15 s on a 24 worker machine
 POSITION_NODES = int(E("POSITION_NODES", 0))
-# A depth instead of a budget. POSITION_DEPTH > 0 searches every line to that depth whatever it costs, with
-# DEPTH_NODE_CAP only as a backstop. It replaces the clock and POSITION_NODES for the main job. Ten lines to
-# depth 30 took 44M to 137M nodes on hard positions, a few minutes on one core.
+# ten lines to depth 30 took 44M to 137M nodes on hard positions, a few minutes on one core
 POSITION_DEPTH = int(E("POSITION_DEPTH", 0))
 DEPTH_NODE_CAP = int(E("DEPTH_NODE_CAP", 2_000_000_000))
-# Windows 11 keeps background work like this on the efficiency cores of a hybrid CPU. HIGH_QOS=1 has every worker
-# and its Stockfish opt out of power throttling (SetProcessInformation with ProcessPowerThrottling, per process,
-# no system setting changes), which gave several times the throughput in one measurement. Off by default.
+# windows 11 keeps background work like this on the efficiency cores. opting out
+# of power throttling gave several times the throughput in one measurement
 HIGH_QOS = E("HIGH_QOS", "0") == "1"
-# The second job relabels MayFly's own mistakes deeper (hard_positions.py says which). After each main batch,
-# positions where MayFly's self-play move is rated well below the best go to HARD_IN, and only-move positions to
-# CRIT_IN. They are labelled at HARD_NODES, with MayFly's own move valued too, into HARD_PREFIX shards that the
-# trainer does not read by default. HARD_SHARE of the labelling time goes to them while the main queue has work,
-# all of it when the main queue is empty, and crit lines only when both are empty. Off unless HARD=1.
-# With HARD_LABEL=0 the finder still writes HARD_IN and CRIT_IN, but the batches are left for kaggle_label.py.
+# second job, relabel mayflys own mistakes deeper. off unless HARD=1
 HARD = E("HARD", "0") == "1"
 HARD_LABEL = E("HARD_LABEL", "1") == "1"
 _DIR = os.path.dirname(STATE)
@@ -73,11 +40,9 @@ HARD_OUT = E("HARD_OUT", OUT)
 HARD_PREFIX = E("HARD_PREFIX", "dh")
 HARD_NODES = int(E("HARD_NODES", 24_000_000))
 HARD_SHARE = float(E("HARD_SHARE", 0.3))
-# For a chain of labelling stages at increasing depth. With HANDOFF set, every finished main batch is appended to
-# that file for the next stage, MayFly's mistakes first (lines tagged deep or check, as "FEN|uci|kind|best"), then
-# the rest of the batch as plain FENs.
+# for a chain of labelling stages at increasing depth
 HANDOFF = E("HANDOFF", "")
-BASE_NODES = POSITION_NODES or 6_000_000          # 15 s is about 6M nodes on a busy 24-worker machine
+BASE_NODES = POSITION_NODES or 6_000_000
 # a hard batch lasts about as long as a main one, four times the search on a quarter of the positions
 HARD_CHUNK = int(E("HARD_CHUNK", max(WORKERS, int(int(E("CHUNK", 20000)) * BASE_NODES / HARD_NODES))))
 # a check measures one move alone, at a quarter of the usual budget
@@ -90,8 +55,6 @@ CRIT_JOB = dict(HARD_JOB, name="crit", state=CRIT_STATE, src=CRIT_IN)
 
 
 def hand_off(todo, found):
-    """Append one finished main batch to HANDOFF, the mistakes first (lines that arrived tagged deep or check, then
-    the ones this batch's finder tagged), then every other position as a plain FEN. Returns (mistakes, others)."""
     tagged = [l for l in todo if l and ("|deep|" in l or "|check|" in l)]
     mine = [l for l in (found or []) if "|deep|" in l or "|check|" in l]
     skip = {l.split("|")[0] for l in tagged + mine}
@@ -111,7 +74,6 @@ def hand_off(todo, found):
 
 
 def high_qos(pid):
-    """Ask Windows not to power-throttle process `pid`. Only under HIGH_QOS=1 on Windows, best effort."""
     if not HIGH_QOS or os.name != "nt":
         return
     try:
@@ -132,9 +94,6 @@ def high_qos(pid):
 
 
 def stockfish_path():
-    """The labeller's Stockfish, from STOCKFISH, else label_stockfish_path.txt beside this file, else
-    stockfish_path.txt. The labelling engine can be upgraded without changing the one the ladders measure
-    against, which must stay the same from version to version."""
     if E("STOCKFISH"):
         return E("STOCKFISH")
     for name in ("label_stockfish_path.txt", "stockfish_path.txt"):
@@ -148,11 +107,6 @@ K_CHESSBENCH = 0.00368208     # ChessBench's win-probability curve, which the av
 
 
 def win_prob(score, turn):
-    """A Stockfish score as the side to move's win probability on ChessBench's curve.
-
-    1 / (1 + exp(-0.00368208 * cp)), so these rows mean the same as the ChessBench rows they are mixed
-    with. Not pack.py's 400-Elo value curve, which differs a lot (+300 cp is 0.849 there, 0.752 here).
-    A mate is stored as certain, as ChessBench does."""
     s = score.pov(turn)
     if s.is_mate():
         return 1.0 if s.mate() > 0 else 0.0
@@ -160,13 +114,6 @@ def win_prob(score, turn):
 
 
 def worker(wid, lines, seconds, out_q, nodes=None, depth=0):
-    """One Stockfish on one core, labelling its stripe of the positions.
-
-    `nodes`, a job's own budget, replaces POSITION_NODES. A hard line (hard_positions.py, "FEN|uci|kind|best")
-    also gets MayFly's own move valued. A deep or crit line labels its top moves at the job's budget, plus that
-    move at a quarter of it if the top moves leave it out. A check line first measures that move alone at
-    CHECK_NODES and is labelled deep only if the move is GAP below the first label's best, otherwise it is
-    consumed with nothing written."""
     import chess.engine
     from encode import board_to_ids, clock_and_ep   # not chess_net, which imports torch
     from moves import move_to_idx
@@ -176,7 +123,7 @@ def worker(wid, lines, seconds, out_q, nodes=None, depth=0):
     budget = POSITION_NODES if nodes is None else int(nodes)
     limit = chess.engine.Limit(nodes=budget) if budget > 0 else chess.engine.Limit(time=seconds)
     alone = chess.engine.Limit(nodes=max(1, budget // 4)) if budget > 0 else chess.engine.Limit(time=seconds / 4)
-    if depth > 0:                       # every line to that depth, the node cap only a backstop
+    if depth > 0:
         limit = chess.engine.Limit(depth=depth, nodes=DEPTH_NODE_CAP)
         alone = chess.engine.Limit(depth=depth, nodes=DEPTH_NODE_CAP)
     check = chess.engine.Limit(nodes=CHECK_NODES)
@@ -185,7 +132,7 @@ def worker(wid, lines, seconds, out_q, nodes=None, depth=0):
     high_qos(os.getpid())
     high_qos(eng.transport.get_pid())
     rows, done, failed = [], 0, 0
-    logged = 0                                      # errors written to ERRORS by this worker this batch
+    logged = 0
     last_put = time.time()
     for line in lines:
         fen, uci, kind, best = parse(line) if "|" in line else (line, "", "", None)
@@ -206,7 +153,7 @@ def worker(wid, lines, seconds, out_q, nodes=None, depth=0):
                 own = None
             if own not in legal:
                 own = None
-        infos, extra = [], None              # extra is MayFly's own move and its score, when the top moves leave it out
+        infos, extra = [], None              # extra is mayflys own move and its score, when the top moves leave it out
         try:
             cleared = False                  # a check whose move turned out fine is consumed with nothing written
             if kind == "check" and own is not None:
@@ -269,10 +216,6 @@ def worker(wid, lines, seconds, out_q, nodes=None, depth=0):
 
 
 def label_batch(todo, start, job=None, keep=None):
-    """Label a list of FENs across WORKERS processes. Returns (positions, action values, failed, seconds).
-
-    `job` (MAIN_JOB by default) names the shards, the place file and the budget. `keep`, a list, also collects
-    the rows written, which the main job hands to hard_positions.find."""
     from pack_av import ShardWriter, REC_AV
     job = job or MAIN_JOB
     sw = ShardWriter(job["out"], job["prefix"], SHARD)
@@ -286,7 +229,7 @@ def label_batch(todo, start, job=None, keep=None):
     note_workers([p.pid for p in procs])
 
     live, done, failed, pairs = WORKERS, 0, 0, 0
-    per = [0] * WORKERS            # positions each worker has reported, in its own stripe's order
+    per = [0] * WORKERS
     t0 = last = last_progress = time.time()
     while live:
         try:
@@ -331,10 +274,8 @@ def label_batch(todo, start, job=None, keep=None):
     sw.close()
     for p in procs:
         p.join(timeout=10)
-    # A stripe cut short is finished here, not skipped, since workers take interleaved stripes and what a
-    # cut-short batch consumed is not a single place in the file. The rest of every unfinished stripe goes
-    # to a fresh pool, less the first unreported position, which may be what wedged it and counts as failed.
-    # If nothing moved at all (no engine started, say), the place stays where it was.
+    # a stripe cut short is finished here, not skipped. the first
+    # unreported position may be what wedged it, so it counts as failed
     cut = [k for k in range(WORKERS) if per[k] < len(todo[k::WORKERS])]
     if start is None or (cut and not (done or failed)):
         return done, pairs, failed, time.time() - t0
@@ -349,8 +290,6 @@ def label_batch(todo, start, job=None, keep=None):
 
 
 def save_state(done, path=None):
-    """Save the place in the file atomically, through a temporary file, so a kill cannot leave it empty.
-    `path` is a job's own place file."""
     path = path or STATE
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
@@ -362,8 +301,6 @@ WORKERS_FILE = E("WORKERS_FILE", os.path.join(HERE, ".pid_deep_label_workers.txt
 
 
 def note_workers(pids):
-    """Record this batch's workers and their labeller for reap_orphans. Not the pid file, which the
-    supervisor rewrites with the new labeller's id before it can be read."""
     try:
         with open(WORKERS_FILE, "w") as fh:
             json.dump({"parent": os.getpid(), "workers": pids}, fh)
@@ -372,8 +309,6 @@ def note_workers(pids):
 
 
 def orphans_of(last, procs, me):
-    """Which of `procs` [(pid, command line)] are the last labeller's workers, named in its note and
-    still naming it as their parent, which a recycled process id cannot do."""
     try:
         parent, mine = int(last["parent"]), {int(w) for w in last["workers"]}
     except (KeyError, TypeError, ValueError):
@@ -387,19 +322,11 @@ def orphans_of(last, procs, me):
 
 
 def reap_orphans():
-    """Kill worker processes left behind by a previous labeller that did not exit cleanly.
-
-    On Windows a `taskkill /F` on the parent leaves its multiprocessing workers running, still using
-    every core with the old settings. Only this labeller's own workers are reaped, those recorded by
-    note_workers whose command line still names that parent, so other multiprocessing programs (such
-    as lichess-bot) are left alone. The worker's Stockfish goes with it (/T). This runs at startup,
-    since a `finally` does not run when the process is killed.
-    """
     import subprocess as _sp
     try:
         last = json.load(open(WORKERS_FILE))
     except Exception:
-        return                                  # nothing written down, so nothing known to be ours
+        return
     ps = ("Get-CimInstance Win32_Process -Filter \"Name LIKE 'py%'\" | "
           "Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress")
     try:
@@ -425,7 +352,6 @@ if __name__ == "__main__":
     claim("deep_label")
     mp.freeze_support()
     src = sys.argv[1] if len(sys.argv) > 1 and os.path.exists(sys.argv[1]) else IN
-    # WATCH keeps it running beside a generator, picking up positions as they are appended
     watch = E("WATCH", "0") == "1"
     poll = int(E("POLL", 300))
     budget = (f"depth {POSITION_DEPTH} on every line" if POSITION_DEPTH > 0 else
@@ -441,7 +367,6 @@ if __name__ == "__main__":
               f"main queue has work, batches of {HARD_CHUNK:,}, checks at {CHECK_NODES:,} nodes", flush=True)
 
     def pending(path, state, cap):
-        """(lines, place, todo, repeats) for one queue, the next `cap` lines past its place."""
         try:
             fens = [l.strip() for l in open(path, encoding="utf-8") if l.strip()]
         except FileNotFoundError:
@@ -454,20 +379,17 @@ if __name__ == "__main__":
             # an unreadable place is not line zero, so stop rather than relabel everything
             raise SystemExit(f"{state} is unreadable ({e}); not relabelling from line 0")
         todo = fens[start:start + cap]
-        # One label per position. Self-play games repeat the opening positions, so a position already
-        # earlier in the file (move number aside) is blanked, counted as failed and never labelled twice.
-        # A hard line is keyed on its position.
+        # one label per position. self-play games repeat the opening
+        # positions, so a repeat is blanked and counted as failed
         key = lambda f: f.split("|", 1)[0].rsplit(" ", 1)[0]
         known = {key(f) for f in fens[:start]} if todo else set()
         for i, f in enumerate(todo):
             if key(f) in known:
                 todo[i] = ""
             known.add(key(f))
-        # repeats are counted in "failed", so they are reported separately to avoid reading them as engine errors
         return fens, start, todo, sum(1 for f in todo if not f)
 
     def queue_hard(lines):
-        """Append the finder's lines to the hard and crit queues, on disk before the next batch reads them."""
         for path, part in ((HARD_IN, [l for l in lines if "|crit|" not in l]),
                            (CRIT_IN, [l for l in lines if "|crit|" in l])):
             if part:
@@ -477,7 +399,7 @@ if __name__ == "__main__":
                     os.fsync(fh.fileno())
 
     total_pos = total_pairs = 0
-    spent = {"main": 0.0, "hard": 0.0}     # this run's labelling time, for HARD_SHARE
+    spent = {"main": 0.0, "hard": 0.0}
     t_start = time.time()
     while True:
         fens, start, todo, repeats = pending(src, STATE, int(E("CHUNK", 20000)))

@@ -1,12 +1,3 @@
-"""Generate Stockfish move labels seeded from an opening repertoire, with a defensive move bias.
-
-Openings come from repertoire.py. Among Stockfish's near-best moves the quiet one is preferred for
-"our" side. Only our side's decisions are recorded, with the colour alternating across games, by
-parallel Stockfish workers.
-
-    python chess/gen_chess_stockfish.py [MAX_POS=800000] [MOVETIME=0.08] [WORKERS=6] [DEF_MARGIN=30]
-    output chess/chess_data_sf_<wid>.txt (FEN<tab>UCI), which train_chess.py reads
-"""
 import os, sys, random, time
 import chess, chess.engine
 from multiprocessing import Process
@@ -23,7 +14,6 @@ DEF_MARGIN = int(sys.argv[4]) if len(sys.argv) > 4 else 30      # prefer a quiet
 MAX_PLIES  = 80
 
 def sf_move(eng, board, defensive):
-    """Stockfish move. If defensive, prefer a quiet (non-capture, non-check) move within DEF_MARGIN cp of best."""
     try:
         info = eng.analyse(board, chess.engine.Limit(time=MOVETIME), multipv=(3 if defensive else 1))
     except Exception:
@@ -55,10 +45,10 @@ def worker(wid, quota, seed):
         for _ in range(MAX_PLIES):
             if board.is_game_over():
                 break
-            if board.turn == our:                       # our move, book opening, else defensive Stockfish
+            if board.turn == our:
                 mv = book_move(board, rng) or sf_move(eng, board, defensive=True)
                 out.write(f"{board.fen()}\t{mv.uci()}\n"); n += 1
-            else:                                        # opponent, book transpositions sometimes, else Stockfish
+            else:
 
                 bm = book_move(board, rng)
                 mv = bm if (bm and rng.random() < 0.5) else sf_move(eng, board, defensive=False)

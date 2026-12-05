@@ -1,14 +1,3 @@
-"""
-Turn the Lichess Elite PGNs (2200+ rated human games) into human-style training records.
-
-For each position, the move a strong human played, the rating of the side to move and the game
-result, a Maia-style signal kept separate from Stockfish's action values. No engine, a fast CPU-only
-parse.
-
-  python chess/parse_lichess_human.py [MAX_GAMES_PER_FILE=500000] [SAMPLE=1.0]
-Input:  chess/lichess_pgn/lichess_elite_*.pgn
-Output: chess/human/human_<file>.jsonl   (fen, move, elo, result)
-"""
 import os, sys, glob, json, random
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +28,7 @@ def parse_file(pgn_path):
             r_w = 1.0 if res == "1-0" else (0.0 if res == "0-1" else 0.5)
             board = game.board()
             for mv in game.mainline_moves():
-                stm = board.turn                                  # True = White to move
+                stm = board.turn
                 elo = we if stm == chess.WHITE else be
                 r_stm = r_w if stm == chess.WHITE else (1.0 - r_w)
                 if elo > 0 and (SAMPLE >= 1.0 or rng.random() < SAMPLE):

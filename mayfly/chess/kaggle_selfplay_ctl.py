@@ -1,16 +1,3 @@
-"""Keep Kaggle TPU and GPU sessions busy with MayFly self-play and download the games, one pass per run.
-
-Each slot named in selfplay_slots.txt ("tpu", "gpu", or "cpu" for a free dry run) keeps one notebook running
-kaggle_selfplay.py (<KAGGLE_USER>/mayfly-selfplay-<slot>) with the private self-play dataset attached. A free slot
-gets a new push while its weekly quota lasts, with its budget cut to the quota left, and a finished notebook's
-output (positions.txt.gz, targets.jsonl.gz, summary.json) is downloaded into SELFPLAY_OUT/<run>. The GPU slot waits
-while kaggle_label.py's own GPU batch is out, since the weekly GPU hours are shared. The CPU dry run borrows one of
-the labeller's CPU sessions, and with "restore_slots" in the state the labeller's slots.txt gets that number back
-when it ends. The games are left in SELFPLAY_OUT.
-
-    python chess/kaggle_selfplay_ctl.py          one pass, for example every ten minutes from a scheduler
-    env KAGGLE_DIR, SELFPLAY_OUT, SP_SESSION_H=8.25, SP_CPU_TEST_H=0.4, KAGGLE_USER
-"""
 import json
 import os
 import re
@@ -35,7 +22,7 @@ DATASET = f"{kl.USER}/mayfly-selfplay"
 SESSION_H = float(E("SP_SESSION_H", 8.25))
 CPU_TEST_H = float(E("SP_CPU_TEST_H", 0.4))
 MIN_QUOTA_H = 1.0
-# accelerator id and quota name for each slot, "cpu" is the dry run, which uses no quota
+# cpu is the dry run, which uses no quota
 SHAPES = {"tpu": ("TpuV5E8", "TPU"), "gpu": ("NvidiaTeslaT4", "GPU"), "cpu": (None, None)}
 KERNEL_BUDGET = "TIME_BUDGET = 8 * 3600 + 15 * 60"
 
@@ -75,7 +62,6 @@ def status(slot):
 
 
 def fetch(slot, job):
-    """Download a finished notebook's output into OUT/<run>. True when summary.json arrived."""
     d = os.path.join(OUT, job["run"])
     os.makedirs(d, exist_ok=True)
     rc, out = kl.kaggle("kernels", "output", slug(slot), "-p", d, timeout=3600)
@@ -92,7 +78,6 @@ def fetch(slot, job):
 
 
 def tend(slot, st):
-    """True while the slot's notebook is busy. A finished one is fetched, a failed one logged, and the slot freed."""
     job = st["slots"].get(slot)
     if not job or job.get("done"):
         return False
@@ -112,7 +97,7 @@ def tend(slot, st):
     elif s in ("error", "cancelled"):
         d = os.path.join(OUT, job["run"])
         os.makedirs(d, exist_ok=True)
-        kl.kaggle("kernels", "output", slug(slot), "-p", d, timeout=600)   # the log, when there is one
+        kl.kaggle("kernels", "output", slug(slot), "-p", d, timeout=600)
         say(f"slot {slot}: run {job['run']} ended {s}; its log (if any) is in {d}")
     else:
         say(f"slot {slot}: status {s}, leaving it")
@@ -130,8 +115,6 @@ def tend(slot, st):
 
 
 def labeller_on(slot):
-    """True while kaggle_label.py's own slot of this name (its GPU or TPU labelling) has a batch out, so only one user
-    of an accelerator's quota runs at a time."""
     try:
         job = json.load(open(os.path.join(BASE, "state.json"), encoding="utf-8"))["slots"].get(slot)
     except (OSError, ValueError, KeyError):
@@ -152,8 +135,8 @@ def push(slot, st, hours):
         return False
     src = (src.replace(KERNEL_BUDGET, f"TIME_BUDGET = {int(hours * 3600)}")
            .replace('"__ACCEL__"', f'"{slot}"').replace('"__RUN__"', f'"{run}"'))
-    # not "selfplay.py", since the workers import MayFly's selfplay module and multiprocessing's spawn runs this file
-    # in every child as well
+    # not selfplay.py, the workers import mayflys selfplay
+    # module and spawn runs this file in every child as well
     with open(os.path.join(d, "mayfly_sp_kernel.py"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(src)
     meta = {"id": slug(slot), "title": f"mayfly selfplay {slot}", "code_file": "mayfly_sp_kernel.py", "language": "python",
@@ -177,8 +160,6 @@ LOCK = os.path.join(BASE, ".selfplay_ctl.lock")
 
 
 def main():
-    """One pass, never two at once, or two passes could each push a session. A lock older than two hours was left
-    by a pass that died."""
     os.makedirs(BASE, exist_ok=True)
     try:
         fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -229,7 +210,7 @@ def one_pass():
                 save_state(st)
                 continue
             hours = min(SESSION_H, left - 0.25)
-        try:                                  # a shorter session for one slot, e.g. {"tpu": 1.25} for a test
+        try:                                  # a shorter session for one slot, for a test
             cap = json.load(open(HOURS_FILE, encoding="utf-8")).get(slot)
             if cap:
                 hours = min(hours, float(cap))

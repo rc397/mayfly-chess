@@ -1,19 +1,3 @@
-"""Turn per-player PGN files into whole-game sequences for training the game memory.
-
-Test-time training needs whole games, since the memory should know more about an opponent on move 40
-than on move 10. Games stay grouped by player (gm_pgn holds one file per player), so there is a
-particular opponent to adapt to.
-
-    python chess/gen_ttt_games.py [OUT=ttt_games] [MAX_GAMES_PER_PLAYER=400]
-    env SRC=gm_pgn, MIN_PLIES=30, MAX_PLIES=120
-
-Writes one .npz per player with these arrays.
-  ids   (G, P, 64) uint8    board as piece ids, already canonicalised to side-to-move
-  cast  (G, P, 4)  float32  castling rights
-  move  (G, P)     int16    the move actually played from that position, -1 where padded
-  stm   (G, P)     uint8    1 if the side to move is the player this file is named for
-  plies (G,)       int16    real length before padding
-"""
 import os, sys, glob, time
 import numpy as np
 import chess, chess.pgn
@@ -33,12 +17,6 @@ def player_name(path):
 
 
 def walk(game, who):
-    """One game to per-ply arrays. Returns None if it is too short to be useful.
-
-    `who` is the surname this file is named for, to mark which plies are theirs. The memory learns
-    from every transition, but only their plies test opponent adaptation.
-
-    """
     board = game.board()
     white = (game.headers.get("White", "") or "").lower()
     black = (game.headers.get("Black", "") or "").lower()
@@ -70,7 +48,6 @@ def walk(game, who):
 
 
 def pack(rows):
-    """Pad a list of variable-length games into one rectangular block."""
     G, P = len(rows), max(len(r[0]) for r in rows)
     ids = np.zeros((G, P, 64), dtype=np.uint8)
     cast = np.zeros((G, P, 4), dtype=np.float32)

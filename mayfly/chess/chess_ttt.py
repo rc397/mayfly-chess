@@ -1,10 +1,3 @@
-"""Test-time training on the transformer encoder, a game memory that adapts to the opponent.
-
-After the opponent moves, their real move is known, so the inner loss is a true prediction error on
-a real event. It cannot be gamed by a self-chosen objective and needs no labels at inference.
-GameMemory only reads and writes the CLS representation, so it works with any encoder. The copy in
-mayfly_chess.py is the older tropical version, this is the canonical one.
-"""
 import os, sys, math
 import torch, torch.nn as nn, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -12,13 +5,6 @@ from chess_net import ChessNet, N_MOVES
 
 
 class GameMemory(nn.Module):
-    """A fast weight carried across a game, updated on the opponent's actual moves.
-
-    The state is a small linear map W. Reading it asks what this opponent tends to do in this
-    position, and writing it takes a descent step on the move they really played. W0, the step
-    size and the three projections are learned end to end.
-    """
-
     def __init__(self, d, sc=None):
         super().__init__()
         s = sc if sc is not None else 1.0 / math.sqrt(d)
@@ -34,16 +20,11 @@ class GameMemory(nn.Module):
         return self.W0.unsqueeze(0).expand(B, self.d, self.d).contiguous()
 
     def read(self, h, W):
-        """Blend the base representation with what has been learned about this opponent."""
         q = (h @ self.thQ).unsqueeze(1)                     # (B, 1, d)
         adapted = torch.bmm(q, W).squeeze(1)                # (B, d)
         return h + torch.sigmoid(self.gate) * adapted
 
     def update(self, h, h_actual, W):
-        """One descent step on ||k W - v||^2 / 2, where v comes from what actually happened.
-
-        h is the position before the move, h_actual the position after the move the opponent played.
-        """
         k = h @ self.thK
         k = k / (k.norm(dim=-1, keepdim=True) + 1e-6)       # unit norm keeps one step stable
         k = k.unsqueeze(1)                                  # (B, 1, d)
@@ -53,8 +34,6 @@ class GameMemory(nn.Module):
 
 
 class ChessTTT(nn.Module):
-    """Transformer encoder plus a game memory. Plays, watches, adapts, all within one game."""
-
     def __init__(self, d=256, nhead=16, layers=4, dim_ff=512):
         super().__init__()
         self.net = ChessNet(d=d, nhead=nhead, layers=layers, dim_ff=dim_ff)
@@ -65,14 +44,11 @@ class ChessTTT(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
     def load_base(self, path, map_location="cpu"):
-        """Warm start the encoder from a supervised checkpoint. The memory stays at its init."""
         ck = torch.load(path, map_location=map_location)
         self.net.load_state_dict(ck["model"], strict=True)
         return ck.get("val", {})
 
     def encode(self, ids, cast, hm=None, ep=None):
-        """Board to the CLS representation, mirroring ChessNet.forward up to the heads, including
-        the halfmove clock embedding and the en passant mark. hm None means unknown, bucket 101."""
         n = self.net
         B = ids.shape[0]
         x = n.piece(ids) + n.pos(n.posidx)[None]                        # (B,64,d)
@@ -96,22 +72,12 @@ class ChessTTT(nn.Module):
                 "mob": n.h_mob(h).squeeze(-1), "bishop": n.h_bishop(h)}
 
     def forward(self, ids, cast, W=None):
-        """Single position. Pass W to use the game memory, omit it for the plain net."""
         h = self.encode(ids, cast)
         if W is not None:
             h = self.mem.read(h, W)
         return self.heads(h)
 
     def play_game(self, ids_seq, cast_seq, bptt=0):
-        """Walk a whole game, predicting each ply then learning from what was actually played.
-
-        ids_seq and cast_seq are (B, P, ...) successive positions from real games. With bptt > 0
-        the fast weight is detached every bptt plies, which bounds memory on long games.
-
-        The inner update at ply t uses only position t+1, which at inference is the move the
-        opponent made, so nothing needs a label. Gradients flow through every inner step that is
-        not detached.
-        """
         B, P = ids_seq.shape[0], ids_seq.shape[1]
         W = self.mem.start(B, ids_seq.device)
         hs = [self.encode(ids_seq[:, t], cast_seq[:, t]) for t in range(P)]

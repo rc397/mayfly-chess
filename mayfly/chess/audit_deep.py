@@ -1,11 +1,3 @@
-"""Check the packed 112-byte corpora for silent data bugs.
-
-These are bugs that do not throw and do not show in a loss curve or a record count, such as mirrored
-boards, auxiliary fields that are zero in one source and real in another, train and validation splits
-that disagree across sources, and policy targets that do not sum to one.
-
-    python chess/audit_deep.py [DIR]
-"""
 import os, sys, glob, collections
 import numpy as np
 import chess
@@ -24,8 +16,7 @@ def check(name, ok, detail=""):
         FAILS.append(name)
 
 
-# Only the 112-byte packed corpora. The 40-byte action-value shards have a different dtype and would
-# read as noise here.
+# only the 112 byte packed corpora, the 40 byte action value shards would read as noise here
 PACKED = ("lz", "lc", "gm", "sp")
 
 
@@ -57,9 +48,8 @@ def sample(paths, n, seed=0):
 
 
 print("1. THE MOVE SPACE\n")
-# From-to pairs cannot name the promotion piece, so 66 indices were added for underpromotions. What
-# matters is that no two moves legal in the same position share an index. A piece move and a queen
-# promotion on the same squares do share one, but only one of them can be legal at a time.
+# what matters is that no two moves legal in the same position share an index. a piece
+# move and a queen promotion on the same squares do share one, but only one can be legal
 from lc0_moves import policy_index
 idxs = [move_to_idx(chess.Move.from_uci(u), False) for u in policy_index]
 by_idx = collections.defaultdict(list)
@@ -69,7 +59,6 @@ collided = {k: v for k, v in by_idx.items() if len(v) > 1}
 
 
 def can_coexist(ucis):
-    """Could two of these be legal in one position? Only if they want the same piece there."""
     return sum(1 for u in ucis if len(u) > 4) > 1 or sum(1 for u in ucis if len(u) == 4) > 1
 
 
@@ -103,8 +92,7 @@ for name, paths in src.items():
           f"min {v.min():.3f} max {v.max():.3f} mean {v.mean():.3f}")
 
 print("\n3. TRAIN AND VALIDATION ISOLATION ACROSS SOURCES\n")
-# The split hashes the board, so a position in two corpora must land on the same side. A castling
-# encoding that differs between converters would break that.
+# the split hashes the board, so a position in two corpora must land on the same side
 keysets = {}
 for name, paths in src.items():
     rows = sample(paths, 40000, seed=2)

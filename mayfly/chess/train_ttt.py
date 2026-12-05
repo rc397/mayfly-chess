@@ -1,21 +1,3 @@
-"""
-train_ttt is the outer training loop for the game memory, differentiating through the inner updates.
-
-The claim under test is that predicting an opponent's move gets easier as a game goes on because of
-the memory, not because late positions are easier. Two controls check that.
-
-  memory off      same net and games, no fast weight. A late-game gain here belongs to chess.
-  scrambled       the memory is fed the plies of a different game. A gain that survives this is
-                  generic structure, not the opponent.
-
-The inner loss needs no labels. It reconstructs the position that actually followed, which at
-inference is just the move the opponent made. A self-chosen objective tends to collapse to one that
-is trivially easy to satisfy, and this one cannot.
-
-  python chess/train_ttt.py [STEPS] [GAMES_PER_BATCH]
-  env: D=256 NHEAD=16 LAYERS=4 FF=512 LR=1e-4 BPTT=24 MAXP=96 WARM=ckpt_long_ctrl.pt
-       NOMEM=1 to train the memory-off baseline   TAG=ttt   VAL_EVERY=200
-"""
 import os, sys, glob, json, time, random
 import numpy as np, torch, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -40,7 +22,6 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def load_players():
-    """One entry per player file. Games stay grouped, because the grouping is the experiment."""
     out = []
     for fp in sorted(glob.glob(os.path.join(GAMES, "*.npz"))):
         z = np.load(fp)
@@ -52,7 +33,6 @@ def load_players():
 
 
 def sample(players, rng, want_val, bsz):
-    """A batch of whole games, cropped to MAXP. Train and validation never share a game."""
     ids_b, cast_b, mv_b, stm_b = [], [], [], []
     while len(ids_b) < bsz:
         p = players[rng.randrange(len(players))]
@@ -75,12 +55,6 @@ def sample(players, rng, want_val, bsz):
 
 
 def walk(model, ids, cast, use_mem, scramble=False):
-    """Per-ply policy logits. use_mem False runs the plain net, which is the ablation.
-
-    scramble predicts these positions using a memory built from a different game in the batch.
-    The positions scored are the same and only the history is wrong, so a late-game advantage that
-    survives it was never about the opponent.
-    """
     if not use_mem:
         return [model(ids[:, t], cast[:, t]) for t in range(ids.shape[1])]
     if not scramble:
@@ -100,7 +74,6 @@ def walk(model, ids, cast, use_mem, scramble=False):
 
 
 def ply_loss(outs, mv, stm, only_tracked=True):
-    """Cross-entropy on the move actually played, and per-ply correctness for the buckets."""
     losses, correct, count = [], [], []
     for t, o in enumerate(outs):
         m = (mv[:, t] >= 0)

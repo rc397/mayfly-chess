@@ -1,16 +1,3 @@
-"""
-train_real runs one long training run of the tropical model or its transformer control.
-
-Short screening runs saw about 1.3 positions per parameter and the crawl rule stopped them early on noisy
-plateaus. This run uses d384 by 6 layers (12.3M parameters), a fixed long budget with the crawl rule
-effectively off, cosine decay only over the final tenth, and a resumable checkpoint at every evaluation.
-It keeps MIX_NORM, the one ablation arm that beat the baseline across three seeds (0.087 nats against a
-seed spread of 0.014). Selectivity is left free.
-
-  python chess/train_real.py trop            the tropical model
-  python chess/train_real.py ctrl            the transformer control, same budget
-  env: ITERS=600000  D=384  LAYERS=6  HOURS=24
-"""
 import os, sys, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,8 +16,7 @@ COMMON = {
     "MAX_HOURS": HOURS, "SEED": "0",
 }
 ARCHCFG = {
-    # Each architecture at its own swept optimum. DFF_H makes the tropical trunk match the control's
-    # 2x width. The default formula assumes a 4x control and would give tropical 40 percent more parameters.
+    # each architecture at its own swept optimum
     "trop": {"ARCH": "trop", "TAG": "real_trop", "LR": "3e-3", "T": "0.3", "H": "4", "SC": "3.0",
              "MIX_NORM": "1", "DFF_H": E("DFF_H", "120")},
     "ctrl": {"ARCH": "ctrl", "TAG": "real_ctrl", "LR": "3e-4", "NHEAD": "16", "FF_MULT": "2.0",

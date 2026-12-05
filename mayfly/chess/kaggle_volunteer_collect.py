@@ -1,11 +1,3 @@
-"""Collect volunteers' runs of the public Kaggle notebook and check them before they're used.
-
-Looks at every public copy of rc7530/mayfly-selfplay-volunteer (or any notebook using the public dataset), downloads
-each finished version of it once, and keeps it only if it passes the checks below. Every version is fetched, not just
-the newest, since volunteers often press Save Version several times on one copy. Kept runs go to
-VOL_OUT/<user>/<run>, rejected ones to VOL_OUT/_rejected with the reason. Labelling runs are turned into deep-label
-rows (dh shards tagged "vl").
-"""
 import gzip
 import json
 import os
@@ -43,7 +35,6 @@ def kaggle(*args, timeout=1800):
 
 
 def client():
-    """A Kaggle API client. The command line tool can only fetch a notebook's newest output, the API any version's."""
     os.environ["KAGGLE_API_TOKEN"] = os.path.expanduser(os.path.join("~", ".kaggle", "access_token"))
     from kaggle.api.kaggle_api_extended import KaggleApi
     api = KaggleApi()
@@ -52,7 +43,6 @@ def client():
 
 
 def fetch_version(k, ref, v, dest):
-    """Download version v's output files into dest. False if it has no summary yet (still running, or no such version)."""
     from kagglesdk.kernels.types.kernels_api_service import ApiDownloadKernelOutputRequest
     owner, slug = ref.split("/")
     os.makedirs(dest, exist_ok=True)
@@ -79,7 +69,6 @@ def copies():
 
 
 def best_records(d):
-    """The chunk a labelling run was given, and the deepest result it wrote for each position."""
     chunk = [l for l in open(os.path.join(d, "chunk.txt"), encoding="utf-8").read().splitlines() if l.strip()]
     best = {}
     for line in open(os.path.join(d, "results.jsonl"), encoding="utf-8"):
@@ -123,7 +112,6 @@ def check_labels(d):
 
 
 def ingest_labels(d):
-    """Write a kept labelling run as dh rows. Returns (positions, rows)."""
     import kaggle_label as kl
     chunk, best = best_records(d)
     raw = []
@@ -137,7 +125,6 @@ def ingest_labels(d):
 
 
 def check(d):
-    """None if the run looks good, otherwise the reason it doesn't."""
     try:
         summ = json.load(open(os.path.join(d, "summary.json")))
     except (OSError, ValueError):
@@ -192,7 +179,6 @@ def main():
 
 
 def take(ref, v, tmp, seen):
-    """Check one downloaded version, file it as kept or rejected, and turn kept labels into rows."""
     try:
         run = json.load(open(os.path.join(tmp, "summary.json"))).get("run", f"v{v}")
     except (OSError, ValueError):

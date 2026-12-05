@@ -1,15 +1,3 @@
-r"""
-Work through the Leela archives one at a time, recording what is finished.
-
-The full source is terabytes, so only a few archives sit on disk at once. Each is fetched,
-optionally converted to packed records (CONVERT=1), deleted, and recorded done. The manifest in
-fetch.py means a restart costs at most the archive in flight. A downloader thread runs ahead of the
-converter through a small bounded queue, and free space is checked before each fetch so a full
-drive stalls the queue instead of the machine. lc0_pool.py is the faster, multi-process version.
-
-  python chess/lc0_queue.py [MAX_ARCHIVES]
-  env: RUNS=test80  MIN_FREE_GB=300  CONVERT=0  RAW=<data>/lc0_raw  OUT=<data>/shards
-"""
 import os, sys, re, glob, time, shutil, threading, queue
 import requests
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -28,7 +16,6 @@ MAX_N = int(sys.argv[1]) if len(sys.argv) > 1 else 100000
 
 
 def listing(run):
-    """Archive urls for one run, newest last, read from the directory index."""
     url = f"{BASE}/{run}/"
     try:
         html = requests.get(url, timeout=120).text
@@ -72,8 +59,8 @@ if __name__ == "__main__":
     print(f"{n_done} already fetched, {len(todo)} to go")
     print("", flush=True)
 
-    # Archives downloaded by a run that died before converting them are already in the manifest,
-    # so they would be skipped forever. A .tar still on disk means not converted, so do those first.
+    # archives a dead run downloaded are already in the manifest and would be
+    # skipped forever. a .tar still on disk means not converted, so those go first
     leftovers = sorted(glob.glob(os.path.join(RAW, "*.tar")))
     if leftovers:
         print(f"{len(leftovers)} archive(s) downloaded but not converted, handling first",

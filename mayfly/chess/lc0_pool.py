@@ -1,18 +1,3 @@
-r"""Download Leela training archives and convert them with several lc0_convert processes at once.
-
-One thread downloads, and WORKERS processes convert, since conversion in Python is several times
-slower than a modest download. A cycle costs about max(download, convert / WORKERS), so past the
-point where the network is the limit more workers do not help. Processes rather than threads,
-because read_record holds the GIL.
-
-Each worker writes under its own shard tag (p0, p1, ...), so workers never race on a shard index
-and a restart resumes each worker's partial shard. Single letter tags belong to the Lichess
-producer. The prefix defaults to lz, which the trainer reads.
-
-  python chess/lc0_pool.py [MAX_ARCHIVES]
-  env: RUNS=test91  WORKERS=3  PREFIX=lz  SHARD=4000000  AHEAD=2  ORDER=old|new
-       MIN_FREE_GB=300  RAW=<data>/lc0_raw  OUT=<data>/shards
-"""
 import os, sys, re, time, glob, json, queue, shutil, threading, subprocess
 import requests
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -27,8 +12,7 @@ OUT = E("OUT", paths.under("shards"))
 PREFIX = E("PREFIX", "lz")
 SHARD = E("SHARD", "4000000")
 WORKERS = int(E("WORKERS", 3))
-# The workers' tags are TAG_PREFIX0, TAG_PREFIX1 and so on. A second machine's pool takes another letter, so it
-# never adopts shards copied in from the first.
+# a second machines pool takes another letter, so it never adopts shards copied in from the first
 TAG_PREFIX = E("TAG_PREFIX", "p")
 MIN_FREE_GB = int(E("MIN_FREE_GB", 300))
 AHEAD = int(E("AHEAD", 2))
@@ -43,7 +27,6 @@ STOP = threading.Event()
 
 
 def listing(run):
-    """Archive urls for one run, newest last, read from the directory index."""
     url = f"{BASE}/{run}/"
     try:
         html = requests.get(url, timeout=120).text
@@ -62,10 +45,6 @@ def free_gb(path):
 
 
 def worker_tags(n):
-    """A private shard tag per worker, with what each already has on disk.
-
-    An empty tag is a first run, and a tag with shards is a restart that resumes its own shard.
-    """
     out = []
     for i in range(n):
         t = f"{TAG_PREFIX}{i}"
@@ -74,10 +53,8 @@ def worker_tags(n):
     return out
 
 
-# Mark and rewind. A conversion killed partway leaves partial records in the worker's shard, and
-# converting the archive again would write them twice. Each worker records its shard sizes before an
-# archive, and an unfinished conversion is taken back to that mark before the archive runs again.
-# What is taken back goes to a quarantine folder, never deleted.
+# mark and rewind. a conversion killed partway leaves partial records and converting the archive
+# again would write them twice. what is taken back goes to a quarantine folder, never deleted
 MARKS = os.path.join(OUT, ".lc0_pool_marks")
 QUARANTINE = os.path.join(os.path.dirname(OUT.rstrip("/\\")), "_quarantine_lc0_rewind")
 
@@ -100,7 +77,6 @@ def _unmark(tag):
 
 
 def _rewind(tag, wid):
-    """Take an unfinished conversion's output back to its mark, into quarantine."""
     mp = os.path.join(MARKS, f"{tag}.json")
     if not os.path.exists(mp):
         return
@@ -124,7 +100,7 @@ def _rewind(tag, wid):
                 try:
                     f.truncate(keep)
                 except OSError:
-                    os.remove(tail)        # only this moment's copy of records still in the shard
+                    os.remove(tail)
                     raise
             print(f"  [{wid}] rewind: {base} taken back to {keep:,} bytes, the tail quarantined",
                   flush=True)
@@ -132,11 +108,6 @@ def _rewind(tag, wid):
 
 
 def _try_rewind(tag, wid, name):
-    """_rewind, or False when a shard cannot be taken back.
-
-    Windows refuses to shrink or move a file another process has memory-mapped, and the trainer
-    maps every lz shard. Then the mark and the archive stay on disk, unconverted rather than
-    written twice, and the worker carries on."""
     try:
         _rewind(tag, wid)
         return True
@@ -148,9 +119,8 @@ def _try_rewind(tag, wid, name):
 
 
 def convert(path, tag, wid):
-    """Run one archive through lc0_convert in its own process. Returns (kept, seconds, ok)."""
     name = os.path.basename(path)
-    if not _try_rewind(tag, wid, name):   # anything an earlier, interrupted conversion left behind
+    if not _try_rewind(tag, wid, name):
         return 0, 0.0, False
     _mark(tag, path)
     try:
@@ -178,7 +148,6 @@ def _convert(path, tag, wid):
     el = time.time() - t0
     name = os.path.basename(path)
     if r.returncode != 0:
-        # A failed verification assert in lc0_convert lands here.
         tail = [ln for ln in (r.stderr or r.stdout or "").strip().splitlines() if ln.strip()]
         print(f"  [{wid}] {name}: converter exited {r.returncode}: "
               f"{tail[-1][:200] if tail else 'no output'}", flush=True)
@@ -186,7 +155,7 @@ def _convert(path, tag, wid):
     m = re.search(r"([\d,]+) written from ([\d,]+) records", r.stdout or "")
     kept = int(m.group(1).replace(",", "")) if m else 0
     if kept == 0:
-        # Keep the source. An archive that yields nothing is corrupt or a format change.
+        # keep the source. an archive that yields nothing is corrupt or a format change
         print(f"  [{wid}] {name}: kept nothing, source left on disk for inspection", flush=True)
         return 0, el, False
     return kept, el, True
@@ -219,10 +188,6 @@ def worker(wid, tag, q):
 
 
 def downloader(todo, leftovers, q):
-    """One connection a thread, DOWNLOADERS threads taking turns from one list.
-
-    The queue depth it prints shows the bottleneck. Full means the converters are behind, empty
-    means the network is the limit."""
     for p in leftovers:
         if STOP.is_set():
             break
@@ -274,9 +239,8 @@ if __name__ == "__main__":
         u = listing(r)
         print(f"{r}: {len(u)} archives")
         urls += u
-    # The listing is chronological and a Leela run gets stronger as it goes, so the newest archives
-    # carry the best policy targets. ORDER=old takes the first MAX_N, ORDER=new the last MAX_N,
-    # newest first. The manifest skips anything already fetched.
+    # the listing is chronological and a leela run gets stronger as
+    # it goes, so the newest archives carry the best policy targets
     if E("ORDER", "old").lower() == "new":
         urls = urls[::-1][:MAX_N]
     else:
@@ -287,8 +251,7 @@ if __name__ == "__main__":
     done = load_manifest(RAW)
     todo = [u for u in urls if u.rsplit("/", 1)[-1] not in done]
     n_done = len(urls) - len(todo)
-    # Archives fetched by an earlier run that died before converting them. The manifest records
-    # downloads and a .tar on disk means not yet converted, so these go first.
+    # archives fetched by an earlier run that died before converting them go first
     leftovers = sorted(glob.glob(os.path.join(RAW, "*.tar")))
 
     print(f"\n{len(urls)} archives listed, {n_done} already fetched, {len(todo)} to go")
@@ -323,7 +286,7 @@ if __name__ == "__main__":
     print(f"\n{STATE['fetched']} fetched, {STATE['converted']} converted, "
           f"{STATE['failed']} failed, {STATE['kept']:,} positions in {el/3600:.1f}h")
     if STATE["converted"]:
-        # Both totals are wall-clock seconds summed over threads.
+        # both totals are wall-clock seconds summed over threads
         print(f"  {STATE['conv_s']/max(STATE['fetch_s'],1):.2f} converter-seconds per "
               f"downloader-second (under {WORKERS}.0 means the network is now the floor)")
         print(f"  {el/STATE['converted']/60:.1f} minutes an archive end to end")

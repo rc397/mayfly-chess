@@ -1,24 +1,3 @@
-r"""The Lichess deep evaluations as action-value records for the action-value heads.
-
-The Lichess cloud evaluations (fetch_lichess_evals.py) are deep Stockfish searches, a median 25 million
-nodes a position, with 3 to 5 moves scored in each. This writes each scored move as one action-value
-record (pack_av's 40-byte format), read by the trainer's AVLoader as the lv_* shards.
-
-Only Lichess rows are read. The lz_NNN shards also hold Leela records, whose scores are visit shares,
-not evaluations. Lichess rows carry flags & 1 and nothing else does, so that bit is the filter.
-Centipawns become a win probability by ChessBench's logistic (deep_label.win_prob), the same curve
-as every other action value, and a clamped mate (20,000 or more) is certain.
-
-Older shards store White's scores with Black to move. pack.batch_tensors turns them round at load
-time by the same test used here (a Lichess record whose scores rise from first to last). Correctly
-written records never rise.
-
-Rows of one position sit together, so the trainer reads these thinned (LV_THIN). The holdout hashes
-the board, so a validation position of the policy corpus stays validation here. A shard whose output
-already exists is skipped.
-
-    python chess/lichess_to_av.py [MAX_SHARDS]      env: SRC=<data>/shards OUT=same PREFIX=lv
-"""
 import glob
 import os
 import sys
@@ -36,24 +15,16 @@ E = os.environ.get
 SRC = E("SRC", paths.under("shards"))
 OUT = E("OUT", SRC)
 PREFIX = E("PREFIX", "lv")
-K_CHESSBENCH = 0.00368208                     # deep_label.K_CHESSBENCH, ChessBench's own constant
+K_CHESSBENCH = 0.00368208
 MATE = 20000
 
 
 def win_prob(cp):
-    """ChessBench's curve, vectorised, with a clamped mate score certain."""
     p = 1.0 / (1.0 + np.exp(-K_CHESSBENCH * np.clip(cp, -MATE, MATE)))
     return np.where(cp >= MATE, 1.0, np.where(cp <= -MATE, 0.0, p))
 
 
 def convert(rows):
-    """Policy records (pack.DT) of the Lichess set to action-value records, one per scored move.
-
-    Returns the records and a tally. Only the Lichess rows are read (flags & 1). Their scores may
-    be White's, and an action value needs the sign, so a row whose side to move cannot be read off
-    its scores is dropped rather than guessed (equal non-zero scores, or scores that neither fall
-    nor rise).
-    """
     lich = (rows["flags"] & 1) > 0
     rows = rows[lich]
     nmv = rows["nmv"].astype(np.int64)
@@ -70,7 +41,7 @@ def convert(rows):
              "dropped_tie": int((tie & ~level).sum()), "dropped_mixed": int((~falls & ~rises).sum())}
     rows, nmv, valid, cp5, inv = rows[keep], nmv[keep], valid[keep], cp5[keep], inv[keep]
     cp5 = np.where(inv[:, None], -cp5, cp5)
-    mv = castle_by_king(rows["ids"], rows["mv"])          # the castle on the king's own square
+    mv = castle_by_king(rows["ids"], rows["mv"])
     ri, ci = np.nonzero(valid)
     out = np.zeros(len(ri), DT_AV)
     ids = rows["ids"][ri].astype(np.uint8)
@@ -87,7 +58,6 @@ def convert(rows):
 
 
 def has_lichess(path):
-    """A cheap check whether this shard holds any Lichess rows."""
     mm = np.memmap(path, dtype=DT, mode="r")
     return bool(np.any(np.asarray(mm["flags"][::997]) & 1))
 

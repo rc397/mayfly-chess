@@ -1,25 +1,3 @@
-r"""selfplay lets the model play itself and keeps the positions it reaches, with the search's targets.
-
-The labelled corpus comes from human games, and the model does not play like a human. The positions it
-reaches itself are where a strong opponent can find a repeatable hole, so the FENs are kept for labelling
-by a stronger teacher, and the search's own visit and value targets are kept beside them.
-
-Three things keep the positions varied.
-  temperature   for the first TEMP_PLIES plies the move is sampled from the visit counts. After that
-                it plays its best move.
-  root noise    AlphaZero's Dirichlet noise at the root. ROOT_NOISE of the prior is replaced by noise
-                whose total concentration NOISE_ALPHA is spread over the legal moves (about 0.3 a move
-                in a typical middlegame). It lives only in this process's tree, so no sealed search
-                ever sees it.
-  mixed starts  some games start from a random corpus position, since games from move one rarely
-                reach the sharp endgames the shallow teacher is worst at.
-
-  python chess/selfplay.py [POSITIONS]
-  env: TAG=mayfly VERSION=  (a file in the versions folder, else the live checkpoint)
-       VISITS=400 TEMP_PLIES=20 OPENING_FRAC=0.6 OUT (default paths.under("selfplay", "positions.txt"))
-       MAX_PLIES=200 BATCH=48 ROOT_NOISE=0.25 NOISE_ALPHA=10.83 (ROOT_NOISE=0 turns it off)
-       FULL_FRAC=1 FAST_VISITS=200 (FULL_FRAC=0.25 gives a quarter of moves the full search)
-"""
 import os, sys, time, json, random, glob
 import numpy as np
 import chess
@@ -39,18 +17,16 @@ MAX_PLIES = int(E("MAX_PLIES", 200))
 BATCH = int(E("BATCH", 48))
 ROOT_NOISE = float(E("ROOT_NOISE", 0.25))
 NOISE_ALPHA = float(E("NOISE_ALPHA", 10.83))
-# Keep the search's targets beside the FENs. They are cheap and are the one thing here that can
-# outgrow the teacher.
+# keep the searchs targets beside the FENs. cheap, and
+# the one thing here that can outgrow the teacher
 TARGETS = E("TARGETS", "1") == "1"
 TARGETS_OUT = E("TARGETS_OUT", paths.under("selfplay", "targets.jsonl"))
-# Cheap moves (KataGo's playout cap randomization): only FULL_FRAC of moves get the full search and become
-# targets. The rest get FAST_VISITS and no root noise, which makes each game much cheaper. Their positions go
-# to FAST_OUT with the search value and the game result. FULL_FRAC=1 is the old behaviour.
+# cheap moves (katagos playout cap randomization). only FULL_FRAC of moves get
+# the full search and become targets, the rest get FAST_VISITS and no root noise
 FULL_FRAC = float(E("FULL_FRAC", 1.0))
 FAST_VISITS = int(E("FAST_VISITS", 200))
 FAST_OUT = E("FAST_OUT", TARGETS_OUT.replace(".jsonl", "_fast.jsonl"))
-# How often to look for a newer checkpoint, in games. Between games only, so a game is never
-# played by two different models.
+# between games only, so a game is never played by two different models
 RELOAD_GAMES = int(E("RELOAD_GAMES", 25))
 OUT = E("OUT", paths.under("selfplay", "positions.txt"))
 SHARDS = E("SHARDS", paths.under("shards"))
@@ -59,10 +35,6 @@ TARGET = int(float(sys.argv[1])) if len(sys.argv) > 1 and sys.argv[1].replace(".
 
 
 def ckpt_dir():
-    """Where the trainer writes. The launched configuration (autostart.json) names CKPT_DIR, so a
-    restart by the supervisor finds the same weights as a start by hand. Falls back to CKPT_DIR
-    from the environment, then to this folder.
-    """
     try:
         with open(os.path.join(HERE, "autostart.json"), encoding="utf-8-sig") as fh:
             got = json.load(fh).get("env", {}).get("CKPT_DIR")
@@ -74,12 +46,6 @@ def ckpt_dir():
 
 
 def model_path():
-    """Where the weights come from, a named frozen version or the current training checkpoint.
-
-    `ckpt_{TAG}.pt` is the best-validation checkpoint and only changes when the score improves.
-    `ckpt_{TAG}_last.pt` is what the trainer has right now. For DAgger the positions should come from
-    the weights currently training, so the live file is preferred.
-    """
     if VERSION:
         return VERSION if os.path.isabs(VERSION) else os.path.join(
             E("VERSION_DIR", paths.under("versions")), VERSION)
@@ -89,12 +55,6 @@ def model_path():
 
 
 def resolve_cfg(ck):
-    """The architecture for a checkpoint, its own `cfg`, else the launched configuration.
-
-    The live `_last` checkpoint carries no `cfg`. Falling back to hard-coded defaults would silently
-    build the wrong architecture if D or LAYERS changed, and `strict=False` would hide it. Kept apart
-    from `load_model` so it can be tested without weights on disk.
-    """
     c = dict(ck.get("cfg") or {})
     if c:
         return c
@@ -111,11 +71,6 @@ def resolve_cfg(ck):
 
 
 def load_model(device):
-    """A frozen version if one is named, otherwise whatever the live run has written.
-
-    The path comes from `model_path` and is not recomputed here, so the reload check and the loader
-    always look at the same file.
-    """
     p = model_path()
     ck = torch.load(p, map_location=device)
     c = resolve_cfg(ck)
@@ -136,16 +91,6 @@ def load_model(device):
 
 
 def random_corpus_board(rng):
-    """A position from the training corpus, so games do not all begin in the opening.
-
-    The board is rebuilt in the mover's frame, as the corpus stores it, so it is always white to move.
-    The network only sees that frame anyway.
-
-    The row's castling rights, en passant square and 50-move clock are restored too, in the same frame
-    (pack_av.encode_av stores castling as bits for mine short, mine long, theirs short, theirs long, en
-    passant as the square plus one, and the clock as hm). Without them every corpus start would lose
-    its castling rights.
-    """
     from pack_av import open_shard, unpack_ids
     paths = random_corpus_board.paths
     if paths is None:
@@ -185,32 +130,17 @@ random_corpus_board.paths = None
 
 
 def with_noise(tree, rng):
-    """This process's tree with AlphaZero's root noise switched on (ROOT_NOISE, and 0 leaves it off).
-
-    The noise has its own generator, seeded from the game stream's, so a run is repeatable from its
-    seed and two generators never share a noise sequence. It is set here and not in any search table,
-    so a sealed search applied with tree.apply leaves it alone.
-    """
     tree.root_noise = ROOT_NOISE
     tree.noise_alpha = NOISE_ALPHA
     tree.noise_rng = np.random.default_rng(rng.randrange(1 << 62))
-    # The C++ tree has no root noise, so noisy moves search in Python. Cheap moves have no noise and would go
-    # back to the C++ tree, and reusing a C++ root in the Python search crashes, so the whole game stays in Python.
+    # the C++ tree has no root noise, so noisy moves search in python. reusing a
+    # C++ root in the python search crashes, so the whole game stays in python
     if ROOT_NOISE > 0:
         tree.engine = "python"
     return tree
 
 
 def play(model, device, rng, tree, rows=None, fast=None):
-    """One game. Returns the positions it passed through, as FENs.
-
-    With `rows` it also keeps what the search thought, as in AlphaZero and Leela. The policy target
-    is the root visit distribution and the value target is the game outcome, which lets a network
-    exceed its teacher, whereas labelling FENs with a teacher (DAgger) cannot.
-
-    Kept per position are the visit counts over legal moves, the per-move values, the root value,
-    the side to move and the ply. The game result is stamped onto every row from that side's view.
-    """
     b = chess.Board() if rng.random() < OPENING_FRAC else random_corpus_board(rng)
     seen = []
     mine, fast_mine = [], []
@@ -231,8 +161,8 @@ def play(model, device, rng, tree, rows=None, fast=None):
             root = getattr(tree, "root", None)
             n = root.N.astype(np.float64) if root is not None and root.N is not None else None
             if n is not None and n.sum() > 0:
-                # The visit share is the policy target and the per-move mean value is the
-                # search's own target for the action-value head.
+                # visit share is the policy target, the per-move mean value
+                # is the searchs own target for the action value head
                 w = root.W / np.maximum(root.N, 1)
                 live = np.flatnonzero(n > 0)
                 mine.append({"fen": b.fen(), "ply": ply,
@@ -247,14 +177,14 @@ def play(model, device, rng, tree, rows=None, fast=None):
             if counts.sum() > 0:
                 pick = rng.choices(names, weights=(counts / counts.sum()).tolist())[0]
                 mv = chess.Move.from_uci(pick)
-        # Only this ply's own row. A proven move (mate in one, a tablebase win) plays without a
-        # row, and writing `played` onto the previous row would give it a move that is illegal there.
+        # only this plys own row. a proven move plays without a row, and writing
+        # played onto the previous row would give it a move thats illegal there
         if mine and mine[-1]["fen"] == b.fen():
             mine[-1]["played"] = mv.uci()
         b.push(mv)
     if rows is not None:
-        # The outcome from each position's own side. A game cut off at MAX_PLIES has no result, so
-        # z stays null and the row still carries the search's value, leaving the choice to the trainer.
+        # a game cut off at MAX_PLIES has no result, so z stays
+        # null and the row still carries the searchs value
         res = b.result(claim_draw=True) if b.is_game_over(claim_draw=True) else "*"
         z = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}.get(res)
         gid = format(int(time.time() * 1000), "x") + format(rng.randrange(1 << 16), "04x")
@@ -278,7 +208,6 @@ if __name__ == "__main__":
     loaded_at = os.path.getmtime(model_path()) if os.path.exists(model_path()) else 0.0
     tree = MCTS(model, device, batch=BATCH)
     if VERSION:
-        # a named frozen version plays the search it was sealed with (castle_prior "rook" for v4)
         from mcts import pinned_search
         tree.apply(pinned_search(os.path.basename(VERSION)))
     have = 0
@@ -286,8 +215,8 @@ if __name__ == "__main__":
         have = sum(1 for _ in open(OUT, encoding="utf-8"))
         print(f"{have:,} positions already written, continuing", flush=True)
     at_start = have
-    # A restart must not replay what is already written. A sealed search on a frozen network is
-    # deterministic, so the seed includes the count on disk, which only grows.
+    # a restart must not replay whats already written. a sealed search on a
+    # frozen net is deterministic, so the seed includes the count on disk
     rng = random.Random(f"{int(E('SEED', 0))}/{have}")
     with_noise(tree, rng)
     print(f"target {TARGET:,} positions at {VISITS} visits a move, "
@@ -316,8 +245,6 @@ if __name__ == "__main__":
                         ff.write(json.dumps(r) + chr(10))
             have += len(fens)
             games += 1
-            # Follow the trainer, so the positions come from the current model. Checked between
-            # games only, so a game is played by one model. A named VERSION is never reloaded.
             if not VERSION and games % RELOAD_GAMES == 0:
                 try:
                     mt = os.path.getmtime(model_path())

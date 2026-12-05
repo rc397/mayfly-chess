@@ -1,11 +1,3 @@
-"""Pull the TWIC (The Week in Chess) archive, weekly zips of strong over-the-board games.
-
-Each issue extracts to a PGN. Later steps use them as a source of realistic positions, for opening
-suites, profiling and Stockfish labelling. Network only.
-
-  python chess/pull_twic.py [START=920] [END=1650]
-Output: chess/twic/*.pgn
-"""
 import os, sys, time, urllib.request, zipfile, io
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "twic"); os.makedirs(OUT, exist_ok=True)

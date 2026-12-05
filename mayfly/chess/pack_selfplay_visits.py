@@ -1,23 +1,3 @@
-r"""pack_selfplay_visits turns MayFly's own self-play positions into policy records whose target is the search's
-visit spread, the way Leela's training data is built.
-
-selfplay.py's TARGETS_OUT rows (the visit count `n` of every root move, the root's `q`, the move played and the
-game's result `z`) become 112-byte packed records (pack.DT) in sv_*.bin shards:
-
-  policy      the five most visited moves, cp5 = 100 ln(p / p_best), which batch_tensors' softmax at temperature 100
-              turns back into the visit shares (lc0_convert's mapping for Leela's records)
-  value       cp from the root's q (the value target, unused while the main run's W_V is 0)
-  plies left  from the finished game (flags bit 8); a game cut off by a restart has none
-  features    the real positional features where gen_packed imports, else Leela's (aux off)
-
-The trainer reads them as one more slice (train_av SV_SHARE, 0 by default), so nothing changes until a test says so.
-
-  python chess/pack_selfplay_visits.py "GLOB[;GLOB...]" OUT_DIR
-  python chess/pack_selfplay_visits.py --check OUT_DIR       decode some records back and compare with the visits
-  env: MIN_TOTAL=600 (a search with fewer visits in all is skipped: keeps 800-visit searches, which often end a few
-       short, and drops the 200-visit quick moves)  DEDUP_MAX=2 (copies of one position kept)
-       SHARD=4000000  PREFIX=sv  TAG=
-"""
 import glob
 import json
 import math
@@ -48,7 +28,6 @@ except Exception:
 
 
 def leela_features(board, flip):
-    """What lc0_convert writes for Leela's records: material, bishop pairs and pawn counts, nothing else."""
     me, them = (chess.BLACK, chess.WHITE) if flip else (chess.WHITE, chess.BLACK)
     mat = lambda c: sum(PV.get(p.piece_type, 0) for p in board.piece_map().values() if p.color == c)  # noqa: E731
     return {"material": [mat(me), mat(them)], "stm_mobility": min(board.legal_moves.count(), 255),
@@ -59,7 +38,6 @@ def leela_features(board, flip):
 
 
 def rows_of(patterns):
-    """Every target row, in file order, from the ;-separated globs."""
     for pat in patterns.split(";"):
         for p in sorted(glob.glob(pat)):
             with open(p, encoding="utf-8") as fh:
@@ -71,7 +49,6 @@ def rows_of(patterns):
 
 
 def record_args(r, plies_left):
-    """One target row to encode_record's arguments, or None when it teaches nothing."""
     n = {m: int(v) for m, v in r.get("n", {}).items() if int(v) > 0}
     total = sum(n.values())
     if total < MIN_TOTAL or len(n) < 2:
@@ -144,7 +121,6 @@ def pack(patterns, out):
 
 
 def check(out, n=2000):
-    """Decode records back through batch_tensors and compare the policy target with the visit shares it came from."""
     from pack import batch_tensors, legal_mask
     from chess_net import N_MOVES
     p = sorted(glob.glob(os.path.join(out, f"{PREFIX}_*.bin")))[0]

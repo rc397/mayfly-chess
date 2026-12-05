@@ -1,42 +1,3 @@
-r"""train_xla continues the main training run on a TPU through PyTorch/XLA, using train_av.py's own step.
-
-One process per chip (XLA_MODE=procs), one process for every chip (spmd) or one chip (single), whichever
-kaggle_train.py finds starts. The batch, every loss and head, the detach schedules, the rate (lr_at), the
-policy recentring and the skip rule are train_av's own functions. What differs is listed here.
-
-  device        each chip runs a replica on its own slice of the stream (loader seeds offset by replica) with
-                train_av's batch, and gradients are averaged before the clip, so a step is world x the GPU batch.
-  precision     bfloat16 autocast on XLA. Weights, moments and the checkpoint stay fp32.
-  iterations    counted in GPU-trainer steps. A TPU step adds world x XLA_BATCH_X to `it`, so VAL_EVERY, the
-                detach schedules and COOL_FROM keep their meaning in samples.
-  rate          train_av's rate times XLA_LR_SCALE (default the square root of the batch multiple).
-  hours         trained_hours advances by samples over RIG_POS_PER_HOUR, the GPU trainer's pace, so the
-                checkpoint's hours stay comparable.
-  never         a version freeze, a validation, a best-of checkpoint or a history row. Those stay with the GPU
-                trainer, which validates when it resumes.
-  saves         the resume checkpoint in train_av's exact format, once at XLA_PROOF_STEP (so a broken save shows
-                in minutes), then every XLA_SAVE_MIN minutes and at the end.
-  one clock     every decision about time (save, cooled copy, pace check, end) is taken every XLA_SYNC_EVERY
-                steps from the replicas' agreed elapsed time. If each replica read its own clock, one could enter
-                the save's collective while the others entered the next gradient sum, and the run would hang.
-  optimiser     torch_xla's sync-free AdamW, told to skip by a flag computed on the chip (train_av's rule, grad
-                norm not finite or over 50), so a step never reads the norm back to the host.
-  cooldown      with XLA_COOL_MIN, the last that many minutes cool a copy (train_av's cool_factor) after the main
-                run is saved, written as ckpt_cooled_last.pt to export as the next candidate.
-  modes         procs is a process a chip (xmp.spawn). spmd is one process with the batch sharded over every chip.
-                single (also XLA_PROCS=1) is one process on one chip. spmd and single make no collective call.
-  started       each mode first sums over its replicas, then writes CKPT_DIR/xla_started, so kaggle_train.py can
-                tell a failed start from a slow compile.
-  stops         below XLA_MIN_SPS samples a second half an hour in, it saves and stops, since TPU time slower than
-                the GPU trainer is wasted.
-
-  python chess/train_xla.py
-  env: train_av's (CKPT_DIR with ckpt_<TAG>_last.pt, SHARDS, TAG, AV_BSZ, POL_BSZ, the shares and heads)
-       XLA_MODE=procs  XLA_SECONDS=3600  XLA_SAVE_MIN=30  XLA_LR_SCALE=  XLA_BATCH_X=1  RIG_POS_PER_HOUR=972000
-       XLA_LOG_EVERY=200  XLA_COOL_MIN=0 (minutes of cooled copy at the end)  COOL_FLOOR (train_av's, 0.01)
-       XLA_MIN_SPS=500  XLA_CACHE_DIR= (a persistent compile cache, so a restart in the session does not recompile)
-       XLA_SYNC_EVERY=25  XLA_PROOF_STEP=40
-"""
 import os
 import sys
 import time
@@ -50,13 +11,6 @@ MODE = (E("XLA_MODE") or ("single" if E("XLA_PROCS") == "1" else "procs")).lower
 
 
 def procs_env(env=os.environ, chips=None):
-    """Kaggle's TPU VM is set up for one process. Its image presets TPU_PROCESS_ADDRESSES=local, and torch_xla's
-    per-process topology only uses setdefault, so a process per chip keeps "local" and fails with "Expected 8 worker
-    addresses, got 1". So every per-process setting is removed before the spawn and each process gets torch_xla's
-    own. A setting that describes the whole host as one process is first moved to the host-level name torch_xla
-    reads when it skips the metadata server (TPU_HOST_BOUNDS, TPU_CHIPS_PER_HOST_BOUNDS, TPU_WORKER_ID), never over
-    one already there. With the metadata server skipped and no topology at all, the host's own is filled in.
-    Returns (taken, moved) for the log."""
     def size(s):
         try:
             return math.prod(int(x) for x in str(s).split(","))
@@ -99,9 +53,6 @@ def tpu_settings(env=os.environ):
 
 
 class OnDevice:
-    """A loader whose batches arrive on the device, all of a batch's tensors in one transfer. Its filler thread stays
-    on the CPU, since XLA wants transfers made on the thread that runs the step. `spent` adds up the seconds every
-    loader took, for the log."""
     spent = 0.0
 
     def __init__(self, inner, dev):
@@ -145,15 +96,15 @@ def run(index=0):
         if master:
             print(time.strftime("%H:%M:%S ") + msg, flush=True)
 
-    # A compile cache on the session's disk (kaggle_train.py sets it), so a trainer restarted in the same session
-    # loads its graphs instead of compiling them again. Set before the first computation, as torch_xla requires.
+    # a compile cache on the sessions disk, so a trainer restarted in the same
+    # session loads its graphs. has to be set before the first computation
     if E("XLA_CACHE_DIR"):
         try:
             xr.initialize_cache(os.path.join(E("XLA_CACHE_DIR"), f"{MODE}_r{rank}"), readonly=False)
         except Exception as e:
             say(f"no compile cache ({type(e).__name__}: {e})")
-    # A sum over the replicas before anything else compiles, so a start that cannot work fails in seconds and
-    # kaggle_train.py moves on, and a slow compile is not mistaken for it
+    # a sum over the replicas before anything else compiles,
+    # so a start that cant work fails in seconds
     t_init = time.time()
     one = torch.ones(1, device=dev)
     if not single:
@@ -169,8 +120,8 @@ def run(index=0):
 
     # train_av's step reads autocast_ctx from its own module, so swap in bfloat16 on XLA instead of CUDA
     T.autocast_ctx = lambda mode=None: torch.autocast("xla", dtype=torch.bfloat16)
-    # train_av.centres caches one tensor and remakes it when the device changes. Where XLA runs replicas as threads
-    # of one process (its CPU backend) they would take each other's, so keep one cached tensor per device.
+    # where XLA runs replicas as threads of one process they
+    # would take each others cached tensor, so one per device
     _cent = {}
 
     def centres(device):
@@ -182,8 +133,8 @@ def run(index=0):
 
     T.centres = centres
 
-    # The moves-left loss without F.huber_loss. torch_xla has no huber_loss of its own, so it ran on the CPU and
-    # split every step in two. This is train_av's formula (delta 0.1) from ops XLA has, same values and gradients.
+    # no F.huber_loss, torch_xla doesnt have one so it ran on the
+    # cpu and split every step in two. same formula from ops XLA has
     def mleft_loss(pred, plies, valid):
         w = valid.float()
         n = w.sum().clamp(min=1.0)
@@ -230,8 +181,6 @@ def run(index=0):
     model.load_state_dict(ck["model"], strict=True)
     model = model.to(dev)
     if spmd:
-        # The batch sharded over the chips. The model's four inputs split along the batch and the weights are
-        # replicated, and XLA partitions the step and sums the gradients itself.
         mesh = xs.Mesh(np.arange(ndev), (ndev,), ("data",))
 
         def shard_batch(module, args):
@@ -252,10 +201,8 @@ def run(index=0):
             opt.add_param_group({"params": [p for n, p in model.named_parameters() if pred(n)],
                                  "weight_decay": 0.05})
     opt.load_state_dict(ck["optim"])
-    # Capturable on XLA, with the GPU trainer's own flags written back on save. Its groups say fused=True (CUDA only),
-    # which puts each step count on the device, and unfused AdamW would then read each count back to the host for
-    # its bias correction, a sync per parameter per step. Capturable keeps that on the device. The sync-free AdamW
-    # also fuses each parameter's update. It wants an empty max_exp_avg_sq beside each moment, which save() drops.
+    # capturable keeps the step counts on the device. unfused AdamW would
+    # read each count back to the host, a sync per parameter per step
     rig_flags = [{k: g.get(k) for k in ("fused", "capturable", "foreach")} for g in ck["optim"]["param_groups"]]
     for g in opt.param_groups:
         g["betas"] = (g["betas"][0], T.BETA2)
@@ -274,7 +221,6 @@ def run(index=0):
         f"({T.lr_at(it, trained) * lr_scale:.3g}); {budget / 3600:.2f}h budget")
 
     def cpu(x):
-        """A state with every tensor copied to the CPU (what xm.save does before torch.save)."""
         if isinstance(x, dict):
             return {k: cpu(v) for k, v in x.items()}
         if isinstance(x, (list, tuple)):
@@ -286,7 +232,6 @@ def run(index=0):
         osd = opt.state_dict()
         for g, f in zip(osd["param_groups"], rig_flags):
             g.update(f)
-        # a copy of each parameter's state without the sync-free optimiser's extra (the live dicts are the optimiser's)
         osd["state"] = {i: {n: v for n, v in s.items() if n != "max_exp_avg_sq"} for i, s in osd["state"].items()}
         state = {"model": model.state_dict(), "optim": osd, "iter": it - 1, "hist": hist,
                  "best": best, "trained_hours": trained + samples / rig_sph, "att_since": att_since,
@@ -303,10 +248,7 @@ def run(index=0):
             os.replace(tmp, path)
         xm.rendezvous("saved")
 
-    # A cooled copy at the end. With XLA_COOL_MIN the main run trains until that many minutes are left and its resume
-    # checkpoint is saved uncooled. The remaining time trains a copy whose rate falls by train_av's half cosine
-    # (cool_factor, to COOL_FLOOR) over the steps the measured pace fits in, saved as ckpt_cooled_last.pt, the same
-    # cooled copy cooldown.py makes. It is exported as the next candidate.
+    # a cooled copy at the end. the main runs resume checkpoint is saved uncooled first
     cool_s = float(E("XLA_COOL_MIN", 0)) * 60
     cooled_path = os.path.join(T.CKPT_DIR, "ckpt_cooled_last.pt")
     phase = "main"
@@ -322,15 +264,11 @@ def run(index=0):
     max_steps = int(E("XLA_MAX_STEPS", 0))
 
     def agreed(x):
-        """The largest of every replica's x, the one number they all decide from. A collective, so it is only ever
-        called at a step count, never because of a clock."""
         if single:
             return x
         return float(xm.all_reduce(xm.REDUCE_MAX, torch.tensor([x], device=dev)).sum())
 
     def counters():
-        """Graphs compiled and graphs run so far. A compile count that keeps growing means a shape changes every
-        step, and runs well above one a step are syncs the step should not have."""
         try:
             import torch_xla.debug.metrics as met
             c = met.metric_data("CompileTime")
@@ -340,8 +278,6 @@ def run(index=0):
             return 0, 0
 
     def fallbacks():
-        """Ops torch_xla ran on the CPU instead (counters named aten::...). Each one stops the step to read its inputs
-        back. The deliberate reads (_local_scalar_dense, for the log line and the agreed clock) are left out."""
         try:
             import torch_xla.debug.metrics as met
             return {n: met.counter_value(n) for n in met.counter_names()
@@ -353,8 +289,8 @@ def run(index=0):
     model.train()
     k, el, last_save_el, saved_k = 0, 0.0, 0.0, -1
     k_r0 = el_r0 = None
-    tr_s = wt_s = 0.0                             # host seconds tracing, and waiting in mark_step, since the last log
-    tot = {"trace": 0.0, "wait": 0.0, "data": 0.0, "steps": 0}   # the same past the compile, for the summary
+    tr_s = wt_s = 0.0
+    tot = {"trace": 0.0, "wait": 0.0, "data": 0.0, "steps": 0}
     OnDevice.spent = 0.0
     while True:
         if max_steps and k >= max_steps:          # a test's fixed length, so two modes can be compared step for step
@@ -375,8 +311,7 @@ def run(index=0):
         loss.backward()
         if not single:
             xm.reduce_gradients(opt)              # the mean over replicas, one step of world x the batch
-        # train_av's skip rule on the chip, no update when the norm is not finite or over 50 (every replica sees the
-        # same norm), and the step never waits for the host to read it back
+        # train_avs skip rule on the chip, the step never waits for the host to read the norm back
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         bad = ~torch.isfinite(gn) | (gn > 50.0)
         opt.step(found_inf=bad.float())
@@ -400,8 +335,8 @@ def run(index=0):
         if k == 3 and fallbacks():
             say(f"  ops run on the CPU, each a stop in every step: {fallbacks()}")
         if master and (k <= 3 or time.time() - last_beat > 30):
-            # The heartbeat kaggle_train.py watches. A first step that never comes, or steps that stop, end the session
-            # instead of leaving the TPU idle. Written by the clock, so a slow stretch (a graph compiling) still beats.
+            # the heartbeat kaggle_train.py watches. written by the
+            # clock, so a slow stretch (a graph compiling) still beats
             with open(os.path.join(T.CKPT_DIR, "xla_heartbeat"), "w") as fh:
                 fh.write(f"{it} {k} {time.time():.0f}\n")
             last_beat = time.time()
@@ -416,8 +351,8 @@ def run(index=0):
                 f"waiting for the chip; {nc} graphs compiled, {ne / k:.1f} runs a step"
                 + (f"; {skipped} skipped" if skipped else "") + ")")
             last_log, tr_s, wt_s, OnDevice.spent = now, 0.0, 0.0, 0.0
-        # Every decision about time is made here and only here (see "one clock" above), at the same step count on every
-        # replica and from the elapsed time they agree on, so they all save, switch to the cooled copy and stop together
+        # every decision about time is made here and only here, at the same
+        # step count on every replica, so they all save and stop together
         if k % sync_every == 0:
             el = agreed(time.time() - t_start)
             if el_r0 is None and k >= 20:
@@ -438,8 +373,8 @@ def run(index=0):
                 save()
                 saved_k, last_save_el = k, el
                 say(f"  saved at it {it - 1:,}")
-            # Slower than the GPU trainer, stop, since that TPU quota is wasted. Checked once, half an hour past the
-            # compile.
+            # slower than the gpu trainer means the TPU quota is wasted,
+            # so stop. checked once, half an hour past the compile
             if not paced and el_r0 is not None and phase == "main" and min_sps and el - el_r0 > 1800:
                 paced = True
                 sps = (k - k_r0) * step_it * per / (el - el_r0)
@@ -486,8 +421,7 @@ def run(index=0):
         if x is not None:
             x.close()
     if single:
-        # Everything is written, so exit without the runtime's teardown, which can abort at exit ("terminate called
-        # without an active exception"). Not under xmp.spawn, whose pool waits for each replica to return.
+        # everything is written, so exit without the runtimes teardown, which can abort at exit
         sys.stdout.flush()
         os._exit(0)
 

@@ -1,11 +1,3 @@
-"""Generate position and Stockfish best-move pairs for distillation.
-
-Games are played with varied openings and occasional non-best moves, so the positions span the whole
-game, while the label is always Stockfish's best move at a fixed depth. Appends to chess/chess_data.txt,
-one "FEN<tab>UCI" pair per line, so a re-run resumes.
-
-    python chess/gen_chess_data.py [TARGET=300000] [DEPTH=11]
-"""
 import os, sys, random, time, chess, chess.engine
 random.seed(0)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,10 +36,9 @@ while n < TARGET:
             fh.flush()
         if n >= TARGET:
             break
-        # pick the move to play, varied so positions differ but still reasonable
 
         if ply < 10:
-            nxt = random.choice(moves)                       # varied openings
+            nxt = random.choice(moves)
         else:
             nxt = best if random.random() < 0.6 else random.choice(moves)
         board.push(nxt)

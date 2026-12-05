@@ -1,24 +1,3 @@
-"""Deep-label batches on a Google Colab runtime, the Colab side of kaggle_label.py.
-
-Only the host CPUs are used. colab_label.ipynb fetches this file from the batches dataset and runs it.
-kaggle_label.py keeps a few batches waiting in that dataset, listed in colab.json with the time each
-may take and a sha1 of its lines, next to the kaggle_kernel.py its Kaggle notebooks run.
-
-The loop takes the oldest batch in colab.json that has no result yet, fills kaggle_kernel.py with that
-batch, its time and local paths (as kaggle_label.py does for a notebook), and runs it with one engine
-per core. The result goes to an uploader thread while the next batch starts. Each upload is a new
-version of the results dataset, holding every result whose batch colab.json still lists, plus
-status.json. kaggle_label.py reads results in and drops their batches from colab.json.
-
-Colab ends a free runtime after at most twelve hours, so no batch starts with less than MIN_BATCH_S +
-SAVE_S left of SESSION_H, and a late batch is cut short so its result is saved in time. A runtime that
-dies early loses only its current batch, which stays listed for the next one.
-
-The notebook copies a Kaggle token from Colab's secrets to ~/.kaggle/access_token, where the Kaggle CLI
-reads it. Nothing here reads or prints it. KAGGLE_USER names the account that owns the datasets.
-
-    python colab_worker.py      env MAYFLY_ROOT=/content/mayfly, MAYFLY_START (runtime start, epoch seconds)
-"""
 import hashlib
 import importlib.util
 import itertools
@@ -42,10 +21,9 @@ SESSION_H = float(E("MAYFLY_SESSION_H", 11.5))
 SAVE_S = float(E("MAYFLY_SAVE_S", 15 * 60))
 MIN_BATCH_S = float(E("MAYFLY_MIN_BATCH_S", 20 * 60))
 WAIT_S = float(E("MAYFLY_WAIT_S", 180))          # the first wait while no batch is waiting, doubling to 15 minutes
-STOCKFISH = E("MAYFLY_STOCKFISH")                # an engine already on disk instead of kaggle_kernel.py's download
-WORKERS = E("MAYFLY_WORKERS")                    # engines instead of one a core (a test on another machine)
-# Lines filled in in kaggle_kernel.py, each checked before a batch runs. The engine path goes in at the top so the
-# pool's processes have it however they start (forked, or spawned and re-reading the file).
+STOCKFISH = E("MAYFLY_STOCKFISH")                # an engine already on disk, instead of the download
+WORKERS = E("MAYFLY_WORKERS")
+# lines filled in in kaggle_kernel.py, each checked before a batch runs
 
 FILL_BUDGET = "TIME_BUDGET = 8 * 3600 + 30 * 60"
 FILL_OUT = '\nOUT = "/kaggle/working"\n'
@@ -72,7 +50,6 @@ def kaggle(*args, timeout=900):
 
 
 def fetch(dataset, tag):
-    """Unpack the dataset's latest version into a new folder. Returns (folder, "") or (None, what Kaggle said)."""
     d = os.path.join(ROOT, "in", f"{tag}{next(_ids):04d}")
     os.makedirs(d, exist_ok=True)
     rc, out = kaggle("datasets", "download", dataset, "-p", d, "--unzip", "-o", "-q")
@@ -80,7 +57,6 @@ def fetch(dataset, tag):
 
 
 def manifest(folder):
-    """colab.json from a fetched folder, or None."""
     try:
         man = json.load(open(os.path.join(folder, "colab.json"), encoding="utf-8"))
     except (OSError, ValueError, TypeError):
@@ -89,8 +65,6 @@ def manifest(folder):
 
 
 def arrived():
-    """The batches with a result in the results dataset (none while it does not exist yet), or None when Kaggle
-    could not say."""
     rc, out = kaggle("datasets", "files", RESULTS, "--page-size", "200", timeout=300)
     if rc != 0:
         return set() if MISSING.search(out) else None
@@ -98,7 +72,6 @@ def arrived():
 
 
 def stockfish(kernel):
-    """kaggle_kernel.py's own Stockfish 19 download, once a session."""
     spec = importlib.util.spec_from_file_location("mayfly_kernel", kernel)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -106,7 +79,6 @@ def stockfish(kernel):
 
 
 def run_batch(job, folder, sf, seconds):
-    """Run one batch through kaggle_kernel.py. Returns the folder holding its summary.json and results.jsonl, or None."""
     b = job["batch"]
     try:
         raw = open(os.path.join(folder, job["file"]), "rb").read()
@@ -152,13 +124,11 @@ def run_batch(job, folder, sf, seconds):
 
 
 class Uploader(threading.Thread):
-    """Each finished batch into the results dataset, one version at a time, while the next batch runs."""
-
     def __init__(self):
         super().__init__(daemon=True)
         self.todo = queue.Queue()
         self.lock = threading.Lock()
-        self.done = {}                           # batch to its work folder, for every batch finished in this run
+        self.done = {}
 
     def add(self, b, work):
         with self.lock:
@@ -182,7 +152,6 @@ class Uploader(threading.Thread):
                 say(f"{b}: not uploaded after six tries; the next upload takes it, or it stays waiting")
 
     def publish(self, b):
-        """Publish a new version of the results dataset. True when Kaggle took it."""
         folder, err = fetch(BATCHES, "up")
         man = manifest(folder) if folder else None
         if man is None:

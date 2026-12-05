@@ -1,27 +1,14 @@
-"""Batch loader for the 112-byte packed policy shards, feeding the GPU from a background thread.
-
-Records are memory-mapped and batched with vectorised numpy, and a thread keeps a queue of batches
-already on the GPU. The train and validation split keys on the position, so a repeated board always
-lands on the same side. Records are already from the side to move's point of view, so nothing is
-flipped at training time.
-
-    from data_packed import PackedLoader
-    tr = PackedLoader(shard_dir, batch=128, split="train")
-    ids, cast, hm, ep, policy, value, material, king, pawns, mob, bishop, aux = tr.next()
-"""
 import os, glob, queue, threading
 import numpy as np
 import torch
 from pack import DT, REC, ShardReader, batch_tensors, shard_cap, split_is_val
 from moves import N_MOVES
 
-# prefixes of this record, lz Lichess deep Stockfish, lc Leela, gm tournament games, sp self-play.
-# The av action-value record belongs to data_av.
+# lz lichess deep stockfish, lc leela, gm tournament games, sp self-play
 PACKED = ("lz", "lc", "gm", "sp")
 
 
 def _mtime(path):
-    """A shard's modification time, or 0 for one a converter moved away since the listing."""
     try:
         return os.path.getmtime(path)
     except OSError:
@@ -29,21 +16,16 @@ def _mtime(path):
 
 
 class PackedLoader:
-    # how long next() waits before checking the filler is alive, a class attribute so tests can shorten it
     POLL = 30.0
 
     def __init__(self, shard_dir, batch=128, split="train", device="cuda", holdout=64,
                  seed=0, depth=6, temp=100.0, refresh=300, sources=None,
                  pick=16, block=1024, pool_size=16_000, val_size=50_000, legal=False,
                  val_cache=None, mleft=False, need_flag=0, min_mtime=None, pin=False, legal_worker=False):
-        # A memmap fixes the file length when opened, so shards are reopened every `refresh` seconds
-        # to pick up records still being written. Zero disables it for a finished corpus. `sources`
-        # picks which teachers (shard prefixes) to mix.
+        # a memmap fixes the file length when opened, so shards are reopened
+        # every refresh seconds to pick up records still being written
         self.shard_dir, self.refresh = shard_dir, refresh
         self.sources = tuple(sources) if sources else None
-        # mleft appends (plies left, labelled or not) to every batch. need_flag keeps only records with
-        # those flag bits (8 means the record carries plies left), and min_mtime only shards written
-        # since then, since older records carry no plies left.
         self.mleft, self.need_flag, self.min_mtime = mleft, int(need_flag), min_mtime
         self.paths = self._list()
         if not self.paths:
@@ -56,8 +38,6 @@ class PackedLoader:
         self.legal = legal
         self.pool, self.pos = None, 0
         self.device = device
-        # loader_fast.py: the mask in a process of its own, and one pinned copy a batch on its own stream. Off,
-        # the filler thread does both itself. On, the batches are the same bytes.
         self.mask_fn, self.ship = None, None
         if legal and legal_worker:
             from loader_fast import LegalWorker
@@ -67,8 +47,8 @@ class PackedLoader:
             self.ship = Shipper(device)
         self.rng = np.random.default_rng(seed)
         self.want_val = split == "val"
-        # The validation set is saved to val_cache the first time and read back after, so a restart
-        # on a grown corpus does not silently change the yardstick.
+        # saved to val_cache the first time and read back after, so a
+        # restart on a grown corpus doesnt silently change the yardstick
         self.fixed = None
         if self.want_val and val_cache and os.path.exists(val_cache):
             self.fixed = np.load(val_cache)
@@ -99,10 +79,9 @@ class PackedLoader:
         return p
 
     def _reopen(self):
-        """Re-map every shard, picking up records appended since the last time."""
         self.paths = self._list()
-        self.mm = [ShardReader(p) for p in self.paths]   # read on demand, see pack.ShardReader
-        self.paths, self.mm = shard_cap(self.paths, self.mm)      # a frozen corpus under SHARD_CAP
+        self.mm = [ShardReader(p) for p in self.paths]
+        self.paths, self.mm = shard_cap(self.paths, self.mm)
         # where each shard's flagged records begin, which is a suffix since converters append
         self.starts = [self._flag_start(m) for m in self.mm] if self.need_flag else None
         self.counts = np.array([len(m) for m in self.mm], np.int64)
@@ -118,7 +97,6 @@ class PackedLoader:
                 f"{self.total * REC / 1e9:.1f} GB, split={self.split}")
 
     def _flag_start(self, m):
-        """First index from which every record has need_flag, found by bisection on the suffix."""
         n = len(m)
         has = lambda i: bool(int(m[i]["flags"]) & self.need_flag)
         if n == 0 or not has(n - 1):
@@ -133,20 +111,12 @@ class PackedLoader:
         return lo
 
     def _blocks(self, block=2048):
-        """Pooled rows, read as a few sequential runs instead of hundreds of scattered ones.
-
-        Random rows across hundreds of shards mean hundreds of page faults per batch, which stalls on
-        disk. A batch instead reads a contiguous run from each of a handful of shards, and rows are
-        subsampled from the pool so a batch still spans several shards.
-        """
         first = self.starts if self.starts is not None else [0] * len(self.mm)
         live = [i for i in range(len(self.mm)) if len(self.mm[i]) > first[i]]
         if not live:
             return []
         k = min(self.pick, len(live))
         out = []
-        # Training weighs each shard by the rows it can give, with replacement, so young shards are
-        # not over-drawn. Validation keeps its old rule so a set drawn again is the same set.
         if self.want_val:
             pick = self.rng.choice(live, k, replace=False)
         else:
@@ -164,11 +134,6 @@ class PackedLoader:
         return out
 
     def _refill(self):
-        """Read one pool and serve many batches from it.
-
-        A standard shuffle buffer. The pool is read once, shuffled and consumed a batch at a time, so
-        one read serves over a hundred steps. It is safe because the pool comes from several shards.
-        """
         out, got = [], 0
         for _ in range(8):
             for rows in self._blocks(block=self.block):
@@ -183,7 +148,6 @@ class PackedLoader:
         self.pos = 0
 
     def _draw(self):
-        """A batch from the right side of the split, drawn from a pool that mixes every source."""
         if self.want_val:
             return self._from_fixed()
         if self.pool is None or self.pos + self.batch > len(self.pool):
@@ -193,11 +157,6 @@ class PackedLoader:
         return rows
 
     def _build_fixed(self, n):
-        """The validation set, built once and held in memory.
-
-        Resampling would make the number incomparable between iterations as the corpus grows, and a
-        one in 64 holdout reads 64 times what it keeps. Fixing it costs a few tens of megabytes.
-        """
         out, got = [], 0
         for _ in range(400):
             for rows in self._blocks(block=8192):
@@ -249,13 +208,12 @@ class PackedLoader:
             except Exception as e:
                 if self.stop.is_set():
                     return
-                # kept for next() to raise, since an exception in a thread alone would leave the
-                # consumer waiting forever
+                # kept for next() to raise, an exception in a thread
+                # alone would leave the consumer waiting forever
                 self.error = e
                 raise
 
     def next(self):
-        """The next batch. If the filler thread has died, this raises what killed it instead of waiting."""
         while True:
             try:
                 item = self.q.get(timeout=self.POLL)

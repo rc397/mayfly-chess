@@ -1,26 +1,3 @@
-r"""Measure how well the policy head fits its target, and how much mass it puts on illegal moves.
-
-The policy target has at most five moves, so below rank five it is zero, not flat. If the model
-puts real probability on moves whose target is zero, it is underfit to a peaked target, and
-widening the target would not help.
-
-Three measurements, because the training objective and the search read different distributions.
-
-  mass on the 5 target moves, over the full 4,162-way softmax
-        what the training loss optimises. Near 1.0 means the head is well fit.
-
-  mass on legal moves, over the full softmax
-        probability spent on moves that cannot be played, which the loss does not see.
-
-  mass on the 5 target moves after renormalising over legal moves only
-        what _expand hands to PUCT as priors.
-
-It also reports top-1 with and without a legality mask, and checks that the target's own moves are
-legal on the decoded board, which validates the measurement itself.
-
-  python chess/policy_fit.py [POSITIONS]
-  env: VERSION=mayfly_v2.pt  SHARDS=<data>/shards
-"""
 import os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
@@ -44,9 +21,8 @@ if __name__ == "__main__":
     dev = str(next(model.parameters()).device)
     print(f"{label} on {dev}, {N_POS} positions from the policy corpus", flush=True)
 
-    # The board comes back out of the record, so legality can be asked of the real position.
-    # ids are already in the side-to-move frame, same as board_to_ids produces, so they go on the
-    # board as white to move and move_to_idx is called with flip=False.
+    # ids are already in the side to move frame, so they go on
+    # the board as white to move and move_to_idx gets flip=False
     SYM = {1: chess.PAWN, 2: chess.KNIGHT, 3: chess.BISHOP, 4: chess.ROOK,
            5: chess.QUEEN, 6: chess.KING}
 
@@ -74,7 +50,6 @@ if __name__ == "__main__":
             logp = torch.log_softmax(out["policy"].float(), -1)
             p = logp.exp()
             tgt = pol.float()
-            # the objective's own measure, how much mass sits on the moves the target names
             support = tgt > 0
             m_t = (p * support).sum(1)
             # KL(target || model), the loss minus the target's own entropy
@@ -97,9 +72,8 @@ if __name__ == "__main__":
                     j = move_to_idx(mv, False)
                     if 0 <= j < N_MOVES:
                         legal[j] = True
-                # The instrument check. The target's own moves come from this same record, so
-                # they must be legal on the board it encodes, or the board reconstruction or the
-                # move_to_idx frame is wrong and every legality number here is noise.
+                # the targets own moves must be legal on the board it encodes, or the
+                # board reconstruction is wrong and every legality number here is noise
                 tmoves = np.where(sn[i])[0]
                 if len(tmoves):
                     tgt_legal.append(float(legal[tmoves].mean()))
@@ -109,8 +83,8 @@ if __name__ == "__main__":
                 # what the search sees, renormalised over legal moves only
                 if lm > 1e-9:
                     on_target_legal.append(float(pn[i][sn[i] & legal].sum() / lm))
-                # Top-1 both ways. train_av's validate takes argmax over all 4,162 moves with no
-                # legality mask, while _expand always renormalises over legal moves.
+                # top-1 both ways. validate takes argmax over all 4,162 moves
+                # with no mask, _expand always renormalises over legal moves
                 top = int(np.argmax(pn[i]))
                 illegal_top += int(not legal[top])
                 want = int(np.argmax(tgt[i].detach().cpu().numpy())) if False else int(tn[i])

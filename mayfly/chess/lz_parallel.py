@@ -1,12 +1,3 @@
-r"""Convert the Lichess evaluation archive with many fetch_lichess_evals.py processes at once.
-
-Worker k takes every line whose number modulo N is k, so nothing needs to know the file's length in
-advance. Skipping lines is far cheaper than converting them. Every worker reads the same local
-archive, which is fine when it fits in the OS file cache and a bad idea when it does not.
-
-  python chess/lz_parallel.py [WORKERS]
-  env: WORKERS=26  SHARDS=<data>/shards
-"""
 import os, sys, time, subprocess, glob, json
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import paths

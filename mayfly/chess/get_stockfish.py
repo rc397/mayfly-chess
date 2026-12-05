@@ -1,11 +1,3 @@
-"""Download the latest Stockfish Windows binary and check python-chess can drive it.
-
-The binary goes to tools/stockfish at the repository root (not tracked), and its path is written to
-chess/stockfish_path.txt, where the other scripts look for it. It ends by asking Stockfish for the
-start position's best move as a smoke test.
-
-    python chess/get_stockfish.py
-"""
 import os, io, glob, zipfile, requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
