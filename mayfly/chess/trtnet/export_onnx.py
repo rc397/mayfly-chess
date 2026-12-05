@@ -1,27 +1,3 @@
-"""The search's forward pass as ONNX for TensorRT, the yardstick for cudanet.
-
-The graph takes what cudanet takes and gives what it gives (cudanet_spec.h). Inputs are ids int64 [B, 64], cast f32
-[B, 4], hm int64 [B], ep int64 [B], I int64 [B, W], M bool [B, W]. Outputs are pol f32 [B, W] (raw policy logits at the
-legal moves, 0 on padding), val f32 [B] and qv f32 [B, W]. Inside are the embedding, the 16 pre-norm layers, the final
-layer norm on the CLS row, the policy and qvalue heads and _collect's arithmetic (export_ts.post). B and W are dynamic.
-
-There are two flavours.
-  typed  for a strongly typed engine, laid out as cudanet computes, with residual stream and layer norms in fp32, the four
-         products with fp16 weights and fp16 outputs (bias in the product), GELU (exact, erf) in fp32, attention in
-         fp16 (or fp32 scores with --att32), the CLS norm rounded to fp16 and the heads in fp32 on the fp16 rounded
-         weights (so the logits are not rounded to fp16), the post in fp32. TensorRT runs fp16 products with fp16
-         outputs on fp16 accumulating kernels (as cudanet's ACC16=2); --acc32 writes each product as fp32 on the
-         fp16 values (Cast, MatMul in fp32, no constant folding, so the weights stay fp16 in the file), which asks
-         for fp32 accumulation as ACC16=0 has it. Whether TensorRT folds the casts into an f16 in, f32 accumulate
-         kernel or falls back to TF32 shows in build_engine.py's layer dump.
-  fp32   everything fp32 with the checkpoint's own weights, for TensorRT's FP16 flag (it picks the precisions) or an
-         fp32 engine.
-
-Usage: python export_onnx.py CKPT OUT.onnx [--mode typed|fp32] [--att32] [--acc32] [--check]
-  --check   compare this module (in fp32) with ChessNet and export_ts.post on the CPU first
-Runs on the CPU, no card needed. torch.onnx.export wants the onnx package, so run it in the TensorRT venv
-(setup_venv.bat puts torch 2.6 for the CPU and onnx there).
-"""
 import argparse
 import os
 import sys
@@ -45,8 +21,6 @@ EPS = 1e-5
 
 
 class Forward(nn.Module):
-    """ChessNet's search pass from a state dict, written out op by op so the ONNX graph is plain."""
-
     def __init__(self, sd, arch, mode="typed", att32=False, acc32=False):
         super().__init__()
         self.mode, self.att32, self.acc32 = mode, att32, acc32 and mode == "typed"
@@ -124,7 +98,6 @@ class Forward(nn.Module):
         if self.mode == "typed":
             c = c.half().float()           # cudanet's cls buffer is fp16
         logits = torch.matmul(c, self.heads_w) + self.heads_b         # [B, 2*moves] fp32
-        # _collect's sigmoid on q, softmax of the policy at the legal moves, val and qv
         pl, q = logits[:, :N_MOVES], torch.sigmoid(logits[:, N_MOVES:])
         lg = torch.gather(pl, 1, I)
         w = torch.softmax(torch.where(M, lg, torch.full_like(lg, -1e30)), -1)
@@ -135,7 +108,6 @@ class Forward(nn.Module):
 
 
 def example(fens):
-    """One batch as torch tensors (ids, cast, hm, ep, I, M) and the numpy batch."""
     b = export_ts.make_batches(fens, [len(fens)])[0]
     t = (torch.from_numpy(b["ids"]), torch.from_numpy(b["cast"]), torch.from_numpy(b["hm"]),
          torch.from_numpy(b["ep"]), torch.from_numpy(b["I"]), torch.from_numpy(b["M"]))
@@ -143,7 +115,6 @@ def example(fens):
 
 
 def check(sd, arch, ckpt):
-    """This module in fp32 against ChessNet and export_ts.post on a few positions (CPU)."""
     import test_cudanet
     fens = test_cudanet.positions(48)[:48]
     model = export_ts.load_v5(ckpt, "cpu")

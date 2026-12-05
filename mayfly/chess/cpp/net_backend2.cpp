@@ -1,4 +1,3 @@
-// See net_backend2.h.
 #include "net_backend2.h"
 
 #include <chrono>
@@ -32,18 +31,15 @@ struct TorchNetBackend2::Graph {
 
 TorchNetBackend2::TorchNetBackend2(const std::string& ts_path, const std::string& device, bool use_graph)
     : dev_(device), graph_(use_graph && device != "cpu") {
-    // The trace runs as recorded, with no profiling executor, no fuser and no graph optimisation (a fused
-    // kernel can round differently from the ones the Python runs).
+    // run as recorded, no fuser. a fused kernel can round differently from what the python runs
     torch::jit::getProfilingMode() = false;
     torch::jit::getExecutorMode() = false;
     torch::jit::setGraphExecutorOptimize(false);
 #ifndef NET_GRAPH
-    graph_ = false;   // built without the CUDA runtime headers, so the eager trace on either device
+    graph_ = false;
 #endif
-    // No map location. A trace keeps the shape arithmetic of MultiheadAttention (head_dim = embed_dim //
-    // num_heads, then int(head_dim)) on 0-dim CPU constants. Mapping the whole file to the card moves those
-    // to the card too, so every int() is a device sync (and a CUDA graph capture fails on the first one).
-    // Module::to moves the weights and leaves the constants where the trace put them.
+    // no map location. that moves the traces 0-dim
+    // constants to the card and every int() becomes a sync
     mod_ = torch::jit::load(ts_path);
     mod_.to(dev_);
     mod_.eval();
@@ -63,8 +59,6 @@ std::pair<at::Tensor, at::Tensor> TorchNetBackend2::forward(const at::Tensor& id
     const int B = static_cast<int>(ids.size(0));
     auto it = graphs_.find(B);
     if (it == graphs_.end()) {
-        // As in _replay_autocast(_fast), static copies of the inputs, warm-up passes on a side stream outside
-        // the capture (3 for the first graph, 1 after), then the capture into the shared pool.
         auto G = std::make_unique<Graph>();
         G->ids = ids.clone(); G->cast = cast.clone(); G->hm = hm.clone(); G->ep = ep.clone();
         if (!have_pool_) { pool_ = at::cuda::graph_pool_handle(); have_pool_ = true; }
@@ -90,7 +84,7 @@ std::pair<at::Tensor, at::Tensor> TorchNetBackend2::forward(const at::Tensor& id
             }
             G->g->capture_end();
         } catch (const std::exception& e) {
-            // As in _replay_autocast, a failed capture costs speed, never a move. Eager from now on, same numbers.
+            // a failed capture costs speed, never a move
             std::fprintf(stderr, "net: CUDA graph capture failed, eager from now on: %.300s\n", e.what());
             graph_ = false;
             G.reset();
@@ -127,8 +121,7 @@ void TorchNetBackend2::evaluate(const NetBatch& in, NetResult& out) {
     const size_t graphs_before = graphs_.size();
     const int64_t B = in.B, W = in.wide;
     if (B <= 0 || W <= 0) throw std::runtime_error("empty batch");
-    // One int64 staging buffer (ids, hm, ep, I, M) and one float buffer (cast), pinned when on the card
-    // so each is one copy. The values are the ones _dispatch builds with torch.tensor.
+    // pinned when on the card so each is one copy
     const bool cuda = dev_.is_cuda();
     auto li = at::TensorOptions().dtype(at::kLong).pinned_memory(cuda);
     auto lf = at::TensorOptions().dtype(at::kFloat).pinned_memory(cuda);
@@ -154,16 +147,13 @@ void TorchNetBackend2::evaluate(const NetBatch& in, NetResult& out) {
     auto [pol, qval] = forward(ids, cast, hm, ep);
     const auto t2 = std::chrono::steady_clock::now();
 
-    // _dispatch and value_from_q (mcts.py), the same torch ops on the same shapes.
     at::Tensor q = at::sigmoid(qval.to(at::kFloat));
     at::Tensor pl = pol.to(at::kFloat);
     at::Tensor w = at::softmax(at::gather(pl, 1, It).masked_fill(Mt.logical_not(), -INFINITY), -1);
     at::Tensor qg = at::gather(q, 1, It);
     at::Tensor val = (w * qg).sum(1) * 2.0 - 1.0;
     at::Tensor qv = qg * 2.0 - 1.0;
-    // One asynchronous read back of what the tree reads. The policy at each row's legal moves (gathered on the
-    // card, the same floats a CPU slice of the full row gives), the value and the per-move q are copied into
-    // pinned memory without blocking and waited on through this stream alone.
+    // one async read back into pinned memory, waited on through this stream alone
     at::Tensor pg = at::gather(pl, 1, It);
     at::Tensor all = at::cat({pg.reshape(-1), val.reshape(-1), qv.reshape(-1)});
     at::Tensor host = at::empty({all.numel()}, at::TensorOptions().dtype(at::kFloat).pinned_memory(cuda));

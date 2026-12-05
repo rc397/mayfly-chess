@@ -1,4 +1,3 @@
-// Reads the weight file of cudanet_spec.h (written by export_cudanet.py) onto the device.
 #include "weights.h"
 
 #include <algorithm>
@@ -28,8 +27,7 @@ constexpr uint64_t kChunk = uint64_t(64) << 20;     // upload in 64 MB pieces, n
 
 uint64_t align_up(uint64_t n) { return (n + kAlign - 1) / kAlign * kAlign; }
 
-// ---------------------------------------------------------------------------------------------------- the JSON header
-// Just enough JSON for the header's known shape, objects, arrays, strings, numbers (and true/false/null for safety).
+// just enough JSON for the headers known shape
 struct Json {
     enum Kind { Null, Bool, Num, Str, Arr, Obj } kind = Null;
     bool b = false;
@@ -168,7 +166,7 @@ private:
     }
 
     std::string string() {
-        ++i_;   // the opening quote
+        ++i_;
         std::string out;
         for (;;) {
             if (i_ >= s_.size()) err("unterminated string");
@@ -204,14 +202,12 @@ private:
     }
 };
 
-// ---------------------------------------------------------------------------------------------------- the spec
 struct Want {
     std::string name;
     const char* dtype;
     std::vector<int64_t> shape;
 };
 
-// every tensor cudanet_spec.h lists, with its dtype and shape
 std::vector<Want> spec_tensors() {
     const int64_t d = kD, ff = kFF, m = kMoves;
     std::vector<Want> w = {
@@ -240,7 +236,7 @@ std::vector<Want> spec_tensors() {
     return w;
 }
 
-// a whole non-negative number from the header, below 2^53 so the double holds it exactly
+// below 2^53 so the double holds it exactly
 uint64_t whole(const std::string& path, const Json* v, const std::string& what) {
     if (!v || v->kind != Json::Num || v->num < 0 || v->num > 9.0e15 || v->num != std::floor(v->num))
         fail(path, "header field " + what + " missing or not a whole number");
@@ -260,7 +256,6 @@ struct Entry {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------------------------------- Weights
 Weights::Weights(const std::string& path, int dev) : device(dev) {
     std::ifstream f(path, std::ios::binary);
     if (!f) fail(path, "cannot open");
@@ -268,7 +263,6 @@ Weights::Weights(const std::string& path, int dev) : device(dev) {
     const uint64_t fsize = uint64_t(f.tellg());
     f.seekg(0, std::ios::beg);
 
-    // magic and header length
     unsigned char head[12];
     if (fsize < 12 || !f.read(reinterpret_cast<char*>(head), 12)) fail(path, "too short for a weight file");
     if (std::memcmp(head, kMagic, 8) != 0) fail(path, "bad magic (not a MFCNW001 weight file)");
@@ -285,7 +279,6 @@ Weights::Weights(const std::string& path, int dev) : device(dev) {
     }
     if (h.kind != Json::Obj) fail(path, "header is not a JSON object");
 
-    // the numbers must be the spec's
     if (whole(path, h.get("version"), "version") != 1) fail(path, "unknown version (this reader knows 1)");
     struct Num { const char* key; int* field; int want; };
     const Num nums[] = {{"d", &d, kD}, {"layers", &layers, kLayers}, {"heads", &heads, kHeads},
@@ -300,7 +293,6 @@ Weights::Weights(const std::string& path, int dev) : device(dev) {
     fingerprint = text(path, h.get("fingerprint"), "fingerprint");
     source = text(path, h.get("source"), "source");
 
-    // the tensor table
     const Json* ts = h.get("tensors");
     if (!ts || ts->kind != Json::Arr) fail(path, "header has no tensors array");
     const uint64_t start = align_up(12 + hlen);           // the data start
@@ -340,7 +332,6 @@ Weights::Weights(const std::string& path, int dev) : device(dev) {
     std::sort(spans.begin(), spans.end());
     for (size_t i = 1; i < spans.size(); ++i)
         if (spans[i].first < spans[i - 1].first + spans[i - 1].second) fail(path, "two tensors overlap");
-    // every spec tensor, with its dtype and shape
     for (const Want& w : spec_tensors()) {
         auto it = table.find(w.name);
         if (it == table.end()) fail(path, "missing tensor " + w.name);
@@ -348,7 +339,8 @@ Weights::Weights(const std::string& path, int dev) : device(dev) {
         if (it->second.shape != w.shape) fail(path, w.name + ": shape differs from cudanet_spec.h");
     }
 
-    // one device allocation, with the data region copied as it lies in the file, so each tensor keeps its offset
+    // one device allocation with the data region as it
+    // lies in the file, so each tensor keeps its offset
     bytes = size_t(align_up(end));
     Cuda& cu = cuda();
     check_rt(cu.cudaSetDevice(device), "cudaSetDevice (weights)");

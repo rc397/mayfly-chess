@@ -1,7 +1,4 @@
-// Launch configurations for the kernels in kernels_trunk.cu.
-// Host side, no CUDA headers. Keep in step with the comments at the top of each kernel.
-// No trunk kernel uses dynamic shared memory (shmem = 0 everywhere, all shared memory is static,
-// at most about 19 KB per block in attention_f16).
+// keep in step with kernels_trunk.cu
 #pragma once
 
 #ifndef CUDANET_LAUNCHCFG
@@ -12,7 +9,6 @@ namespace cudanet { struct LaunchCfg { unsigned gx = 1, gy = 1, gz = 1, bx = 1, 
 namespace cudanet {
 namespace launch {
 
-// embed: one block per (token, position), 256 threads each own one float4 of the 1024 wide row.
 inline LaunchCfg embed(int B)
 {
     LaunchCfg c;
@@ -22,7 +18,6 @@ inline LaunchCfg embed(int B)
     return c;
 }
 
-// layernorm_f32_f16: one block per row, 256 threads (one float4 each at d = 1024, d up to 4096).
 inline LaunchCfg layernorm(int rows)
 {
     LaunchCfg c;
@@ -31,9 +26,7 @@ inline LaunchCfg layernorm(int rows)
     return c;
 }
 
-// attention_f16: grid (16 heads, B, nz), 128 threads (the kernel's __launch_bounds__ and its
-// per warp shared arrays assume at most 4 warps). nz splits the 65 query rows so small batches
-// still give enough blocks: about 160 blocks or more, nz at most 5 (13 rows per slice).
+// nz splits the 65 query rows so small batches still give enough blocks, about 160 or more
 inline LaunchCfg attention(int B)
 {
     LaunchCfg c;
@@ -48,8 +41,7 @@ inline LaunchCfg attention(int B)
     return c;
 }
 
-// attention_mma: grid (16 heads, B), 160 threads (five warps, one per 16 query rows, the kernel's
-// __launch_bounds__). About 23 KB of static shared memory a block.
+// 160 threads, five warps, one per 16 query rows
 inline LaunchCfg attention_mma(int B)
 {
     LaunchCfg c;
@@ -59,7 +51,6 @@ inline LaunchCfg attention_mma(int B)
     return c;
 }
 
-// add_f16_f32: 256 threads, grid stride, one thread step covers 4 floats (n % 4 == 0). Grid capped.
 inline LaunchCfg add_f16_f32(int n)
 {
     LaunchCfg c;
@@ -71,8 +62,6 @@ inline LaunchCfg add_f16_f32(int n)
     return c;
 }
 
-// gelu_f16: 256 threads, grid stride loop, one thread step covers 8 halves when n % 8 == 0
-// (always true for rows * 2048), else 2 or 1. Grid capped, the loop covers the rest.
 inline LaunchCfg gelu(int n)
 {
     LaunchCfg c;

@@ -1,13 +1,3 @@
-r"""search_value measures where the tree search improves on the bare policy move.
-
-Expert iteration trains on what the search chose, so a search that is worse than the policy in quiet
-positions would teach the model to be worse. For each master position this counts fixes (the policy
-missed Stockfish's move and search found it) and breaks (the policy had it and search moved off it),
-separately for tactical positions (Stockfish's move is a capture or check) and quiet ones.
-
-  python chess/search_value.py [N]
-  env: VERSION=mayfly_v1.pt  SF_MS=500  VISIT_LADDER=100,400,1600  PGN (default paths.under("twic"))
-"""
 import os, sys, glob, random, collections
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

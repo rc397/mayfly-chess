@@ -1,17 +1,3 @@
-"""Builds a TensorRT engine from export_onnx.py's graph. Runs in the TensorRT venv (see setup_venv.bat), on the card.
-
-  python build_engine.py IN.onnx OUT.engine [--mode typed|fp16|fp32] [--workspace-mb 512] [--opt-level 3]
-                         [--batch 48] [--wide 256] [--timing-cache X.cache]
-
---mode typed   STRONGLY_TYPED network, the precisions are the ONNX graph's own (export_onnx.py --mode typed).
-       fp16    weakly typed with the FP16 flag on the fp32 graph, TensorRT picks each layer's precision.
-       fp32    weakly typed, TF32 off, a full precision engine to check the graph itself.
-TensorRT 10 has no switch for fp16 accumulation in its products (no builder flag, no layer attribute). The tactic
-it picks decides, and the layer dump written beside the engine (OUT.layers.json, ProfilingVerbosity.DETAILED) names
-each kernel, so the accumulation type can be read off the tactic names.
-One optimisation profile, B from 1 to --batch (opt at --batch) and W (the I and M width) from 1 to --wide (opt at
---wide, trtnet_py pads every batch to --wide so one CUDA graph a batch size serves every width).
-"""
 import argparse
 import json
 import os
@@ -69,7 +55,6 @@ def build(onnx, out, mode="typed", workspace_mb=512, opt_level=3, batch=48, wide
 
 
 def dump_layers(engine_path, logger=None):
-    """The engine's layers and kernels as JSON beside it, and a short summary of what TensorRT chose."""
     runtime = trt.Runtime(logger or trt.Logger(trt.Logger.WARNING))
     engine = runtime.deserialize_cuda_engine(open(engine_path, "rb").read())
     insp = engine.create_engine_inspector()
@@ -84,7 +69,7 @@ def dump_layers(engine_path, logger=None):
     for l in layers:
         k = l.get("LayerType", "?") if isinstance(l, dict) else "?"
         kinds[k] = kinds.get(k, 0) + 1
-    # gemm kernel names carry the types as <A><B>_<C><Acc>, e.g. f16f16_f16f32 (fp32 accumulation)
+    # gemm kernel names carry the types as <A><B>_<C><Acc>, f16f16_f16f32 is fp32 accumulation
     acc = {}
     for t in tactics:
         for m in re.findall(r"(f16f16_f16f(?:16|32)|f16f16_f32f32|h16816|s16816|h1688|s1688)", t):

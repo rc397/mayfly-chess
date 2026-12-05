@@ -1,18 +1,3 @@
-"""TensorRT engines of the search's forward pass measured exactly as test_cudanet.py measures cudanet, with the same
-positions, batches, float32 reference, metrics and pass lines (imported from it), and the same timing loop. Runs in
-the TensorRT venv.
-
-  python test_trtnet.py numerics --engines A.engine[,B.engine] --ckpt CKPT [--n 256] [--json out.json]
-  python test_trtnet.py speed --engines A.engine[,B.engine] [--sizes 1,8,16,32,48] [--cnw X.cnw --acc16 0,1,2]
-
-numerics  test_cudanet.positions(N), cut into test_cudanet's mixed batch sizes. The reference is ChessNet in float32
-          on the CPU through export_ts.post (test_cudanet.reference). Each engine runs every batch twice (the second
-          time on the captured graphs, which must give the same bits), then test_cudanet.metrics and verdict judge it.
-speed     evaluations a second at each size with test_cudanet.timed (the same 4 batches a size, warm-up, reps).
-          --cnw adds cudanet itself, once per --acc16 setting, each in its own process (test_cudanet.py speed
-          --paths cudanet with MAYFLY_CUDANET_ACC16 set), so the table compares like with like.
---no-graph  enqueueV3 at each call instead of the CUDA graphs (and with --no-pad at each call's own width).
-"""
 import argparse
 import json
 import os
@@ -68,7 +53,6 @@ def numerics(args, fens):
 
 
 def cudanet_speed(args, acc16):
-    """test_cudanet.py speed --paths cudanet in a child process with MAYFLY_CUDANET_ACC16 set."""
     fd, js = tempfile.mkstemp(suffix=".json")
     os.close(fd)
     env = dict(os.environ, MAYFLY_CUDANET_ACC16=str(acc16))

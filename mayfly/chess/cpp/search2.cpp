@@ -1,4 +1,4 @@
-// See search2.h. The float32 arithmetic follows the Python's order exactly. Build with MSVC /O2 /fp:precise.
+// the float32 arithmetic follows the pythons order exactly, so no fast math
 #include "search2.h"
 
 #include <algorithm>
@@ -19,7 +19,7 @@ static int argmax_first(const std::vector<T>& v)
     return best;
 }
 
-// numpy's DOUBLE_pairwise_sum over a contiguous row (walk.c's `pairwise`)
+// numpys pairwise sum over a contiguous row, same as walk.c
 static double pairwise(const double* a, size_t n)
 {
     if (n < 8) {
@@ -42,7 +42,6 @@ static double pairwise(const double* a, size_t n)
     return pairwise(a, n2) + pairwise(a + n2, n - n2);
 }
 
-// Settings::prof's clock, adding the seconds since the last tick to `into`
 typedef std::chrono::steady_clock PClock;
 static inline void tick(PClock::time_point& t, double& into)
 {
@@ -68,8 +67,6 @@ void Tree::reset()
     pf_ = Prof();
 }
 
-// Every node reachable from r stays. The rest (the lines the game did not take) are freed, as Python's garbage
-// collector frees them once the old root is dropped.
 void Tree::keep_only(Node* r)
 {
     std::unordered_set<Node*> live;
@@ -88,7 +85,6 @@ void Tree::keep_only(Node* r)
     pool_.swap(kept);
 }
 
-// MCTS._root_for, then _run_search's root handling (the history keys, a terminal root made searchable)
 double Tree::begin(const Pos& rootpos, const std::vector<Pos>& history, bool reuse)
 {
     finish();
@@ -123,8 +119,7 @@ double Tree::begin(const Pos& rootpos, const std::vector<Pos>& history, bool reu
     return carried;
 }
 
-// The ponder discount. N, W and V2 are scaled in float32 (numpy's in-place multiply by a Python float, NEP 50),
-// sum_n by Python's round (half to even), and the prior's weight with them under discount_q0.
+// scaled in float32 like numpys in-place multiply, sum_n by pythons round (half to even)
 void Tree::discount(double d, bool q0)
 {
     if (!root_ || !root_->is_expanded) return;
@@ -150,7 +145,6 @@ void Tree::expand_root()
     expand(root_, out.pol.data(), (double)out.val[0], out.qv.data(), (int)root_->moves.size());
 }
 
-// a FEN for python-chess (the raw en passant square, as the node's board holds it)
 static std::string to_fen(const Pos& p)
 {
     std::string s;
@@ -188,7 +182,6 @@ static std::string to_fen(const Pos& p)
     return s;
 }
 
-// MCTS._tb_value's own first tests (at most tb_pieces pieces, no castling rights), then the Python probe
 bool Tree::tb_value(const Node* n, double& v)
 {
     const Pos& p = n->pos;
@@ -210,10 +203,7 @@ bool Tree::tb_value(const Node* n, double& v)
     return hit;
 }
 
-// cache_evict off: the one cache admits until it holds cache_size entries (the caller checks). On: the young
-// generation takes the entry; when it is full it becomes the old one and the old one is dropped. The first young
-// generation holds the larger half, so the first drop comes exactly where the one cache would have refused its
-// first entry, and before it every entry is kept, as there.
+// young generation takes the entry. when its full it becomes the old one and the old one is dropped
 void Tree::store(const CacheKey& k, CacheEntry&& e)
 {
     const size_t cap = s_.cache_size;
@@ -221,9 +211,7 @@ void Tree::store(const CacheKey& k, CacheEntry&& e)
         if (cache_.size() < cap) cache_[k] = std::move(e);
         return;
     }
-    // a key the old generation holds (two leaves of one batch with the same position, a rotation between their
-    // stores) is written there, as the one cache overwrites it, so no key sits in both and none counts twice;
-    // after the first drop it moves to the young one instead
+    // a key the old generation holds is written there, so no key sits in both
     auto jt = old_.find(k);
     if (jt != old_.end()) {
         if (!dropped_) {
@@ -246,8 +234,6 @@ static double now_s()
     return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// One pass of _run_search's plain loop without the pipeline. Gather, one forward pass, expand and back up, give
-// back the held collisions. A failed forward pass gives back the batch exactly (MCTS._abandon) and rethrows.
 int Tree::step(double target, double deadline)
 {
     if (s_.pipeline) return step_pipe(target, deadline);
@@ -279,7 +265,7 @@ int Tree::step(double target, double deadline)
             if (pf) tick(t, pf_.leaf);
         }
     } catch (...) {
-        // a failure in the walk is a bug, so the tree is dropped, as the Python drops it
+        // a failure in the walk is a bug, drop the tree like the python does
         collided_ = nullptr;
         root_ = nullptr;
         pool_.clear();
@@ -327,7 +313,6 @@ int Tree::step(double target, double deadline)
             }
         }
     } catch (...) {
-        // MCTS._abandon gives every held visit back and detaches the leaves never evaluated
         for (auto& c : collided) unwind(c.first);
         for (size_t i = done; i < pending.size(); i++) {
             Pending& pd = pending[i];
@@ -346,14 +331,8 @@ int Tree::step(double target, double deadline)
     return 0;
 }
 
-// MCTS._pipe_step, one cycle of the pipelined search (Settings::pipeline). With batch A on the card, gather
-// batch B, send B, read A back, then expand and back up A while the card runs B. B goes to the card before A
-// is read (the Python reads A first). The tree does the same things in the same order, but the card finds B
-// queued behind A and never waits for the host between them. Returns 0 when a batch went to the card or A was
-// backed up, else the plain loop's 1 or 2. Held collisions (collide 2) are given back when their batch returns.
-// Under collide 1 a B walk that collided with one of A's leaves is backed up when A returns. A failure while
-// gathering drops the tree, as the plain loop does, and one after it gives back every visit still waiting on
-// the card, A's and B's.
+// B goes to the card before A is read (the python reads
+// A first), so the card never waits for the host
 int Tree::step_pipe(double target, double deadline)
 {
     const bool pf = s_.prof;
@@ -389,7 +368,6 @@ int Tree::step_pipe(double target, double deadline)
             if (pf) tick(t, pf_.leaf);
         }
     } catch (...) {
-        // a failure in the walk is a bug, so the tree is dropped, the card's batch with it
         collided_ = nullptr;
         drop_flight();
         root_ = nullptr;
@@ -449,14 +427,12 @@ int Tree::step_pipe(double target, double deadline)
     for (auto& c : collided) unwind(c.first);
     if (pf) { tick(t, pf_.expand); tick(t0, pf_.step); }
     if (had_a) return 0;                // A's leaves were backed up, which is progress
-    // a cached leaf is work, not saturation (the plain loop's test)
+    // a cached leaf is work, not saturation
     if (tries >= 4 * bsz && (!s_.cache_progress || st_.cache_hits == served_before || root->sum_n <= spent_before))
         return 2;
     return 1;
 }
 
-// MCTS._pipe_complete. Expand and back up a batch the card has answered, exactly as the plain loop does its own.
-// `later` is the collided list of the batch gathered after it, whose walks may be waiting on this batch's leaves.
 void Tree::complete(Flight& f, const Out& out, std::vector<std::pair<Path, Node*>>& later)
 {
     const bool hold = s_.collide == 2;
@@ -499,7 +475,6 @@ void Tree::complete(Flight& f, const Out& out, std::vector<std::pair<Path, Node*
     f.collided.clear();
 }
 
-// MCTS._abandon. Every held visit goes back and the leaves never evaluated (from `from` on) are detached.
 void Tree::abandon(std::vector<Pending>& pending, size_t from, std::vector<std::pair<Path, Node*>>& collided)
 {
     for (auto& c : collided) unwind(c.first);
@@ -513,8 +488,7 @@ void Tree::abandon(std::vector<Pending>& pending, size_t from, std::vector<std::
     }
 }
 
-// MCTS._pipe_finish. The batch still on the card when the search ends has its visits counted already, so it is
-// read back and backed up rather than thrown away.
+// its visits are counted already, so read it back and back it up
 void Tree::finish()
 {
     if (!fly_.live) return;
@@ -539,7 +513,6 @@ double Tree::held() const
     return (fly_.live && s_.collide == 2) ? (double)fly_.collided.size() : 0.0;
 }
 
-// the batch on the card read and dropped, its nodes left as they are (reset frees them)
 void Tree::drop_flight()
 {
     if (!fly_.live) return;
@@ -600,7 +573,6 @@ Node* Tree::new_node(const Pos& p)
     return r;
 }
 
-// MCTS._prepare, the encoding and the legal-move index rows, padded to the widest row
 void Tree::prepare(const std::vector<Node*>& nodes, Batch& in, int& wide)
 {
     const int B = (int)nodes.size();
@@ -627,7 +599,6 @@ void Tree::prepare(const std::vector<Node*>& nodes, Batch& in, int& wide)
     }
 }
 
-// MCTS._prepare, _dispatch and _collect
 void Tree::evaluate(const std::vector<Node*>& nodes, Out& out, int& wide)
 {
     Batch in;
@@ -643,14 +614,13 @@ void Tree::evaluate(const std::vector<Node*>& nodes, Out& out, int& wide)
     st_.batches += 1;
 }
 
-// MCTS._expand with walk.c's expand_rows (the float64 softmax prior, numpy's pairwise sums)
 double Tree::expand(Node* node, const float* logits, double value, const float* q0, int nq)
 {
     const size_t k = node->moves.size();
     std::vector<double> z(k);
     for (size_t i = 0; i < k; i++) z[i] = (double)logits[i];
     if (!std::isfinite(0.0 + pairwise(z.data(), k))) {
-        // as numpy guards it, an unreadable logit gets no prior and a row with nothing readable is uniform
+        // an unreadable logit gets no prior, a row with nothing readable is uniform
         bool bad = false, any = false;
         for (double v : z) if (std::isnan(v) || (std::isinf(v) && v > 0)) bad = true;
         if (bad) {
@@ -664,8 +634,8 @@ double Tree::expand(Node* node, const float* logits, double value, const float* 
     double mx = z[0];
     for (size_t i = 1; i < k; i++)
         if (z[i] > mx) mx = z[i];
-    // the scalar exp, one move at a time: MSVC is told not to vectorise this loop, gcc never vectorises exp
-    // without fast math (build_linux.sh passes -fno-fast-math)
+    // scalar exp one move at a time. MSVC is told not to
+    // vectorise this, gcc never does without fast math
 #ifdef _MSC_VER
 #pragma loop(no_vector)
 #endif
@@ -690,7 +660,7 @@ double Tree::expand(Node* node, const float* logits, double value, const float* 
     return value;
 }
 
-// walk.c's backup, W[a] += v - x, V2[a] += v*v, F[a] -= 1, X[a] -= x, the sign turning at every step
+// W[a] += v - x, V2[a] += v*v, F[a] -= 1, X[a] -= x, sign turns at every step
 void Tree::backup(const Path& path, double leaf)
 {
     double v = -leaf;
@@ -708,7 +678,6 @@ void Tree::backup(const Path& path, double leaf)
     }
 }
 
-// MCTS._unwind
 void Tree::unwind(const Path& path)
 {
     for (const Step& st : path) {
@@ -732,9 +701,6 @@ bool Tree::repeats(const Key& k, const Path& path) const
     return false;
 }
 
-// walk.c's descend, with _pick_fast's selection (puct_v with q_init, the virtual mean), the forcing guard at ply 1
-// and forcing_apart. Returns true with (path, parent, a) at an unexpanded edge, false when the walk ended at
-// a terminal (backed up) or a pending node (held or taken back).
 bool Tree::descend(Node* root, Path& path, Node*& parent, int& a_out)
 {
     path.clear();
@@ -836,7 +802,8 @@ bool Tree::descend(Node* root, Path& path, Node*& parent, int& a_out)
         node->X[a] = node->X[a] + x;
         path.push_back(Step{node, a, xd, false});
         if (s_.forcing_apart && forced && plen + 1 == 2) {
-            // kept apart from the root, so the root step's visit comes back out of its edge and root.sum_n keeps it
+            // kept apart from the root, the visit comes
+            // back out of its edge and root.sum_n keeps it
             Step& r = path[0];
             const float rxf = (float)r.x;
             Node* rn = r.node;
@@ -857,7 +824,6 @@ bool Tree::descend(Node* root, Path& path, Node*& parent, int& a_out)
     }
 }
 
-// MCTS._gather without the graph and the tablebases
 void Tree::gather(Path& path, Node* parent, int a, std::vector<Pending>& pending, std::vector<Node*>& leaves)
 {
     Pos b = parent->pos;
@@ -894,7 +860,6 @@ void Tree::gather(Path& path, Node* parent, int a, std::vector<Pending>& pending
         if (jt != old_.end()) {
             st_.cache_hits++;
             if (!dropped_) {
-                // nothing dropped yet: read in place, as the one cache would
                 const CacheEntry& e = jt->second;
                 backup(path, expand(kid, e.logits.data(), e.raw, e.q0.data(), (int)e.q0.size()));
                 return;
@@ -941,10 +906,8 @@ int Tree::lcb_pick(Node* root)
     return best;
 }
 
-// ------------------------------------------------------------------ Student-t quantile (scipy t.isf)
-// The regularized incomplete beta by Lentz's continued fraction, then a bracketed Newton solve on the upper
-// tail. Not scipy's (Boost's) code, so it can differ from it in the last bits. It only ranks the root moves'
-// lower bounds, where a difference that small cannot change which is largest unless two are tied to 1e-13.
+// student-t quantile. not scipys code so it can differ in
+// the last bits, it only ranks the root moves lower bounds
 static double betacf(double a, double b, double x)
 {
     const double EPS = 1e-16, FPMIN = 1e-300;

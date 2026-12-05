@@ -1,14 +1,3 @@
-"""Helpers for the cuBLASLt autotuner (MAYFLY_CUDANET_TUNE, gemm_tune.cpp).
-
-  python tune_cudanet.py fill --cnw X.cnw [--sizes 1-48] [--level 1]
-      runs every batch size once with tuning on, so the cache file is complete before a search needs it
-  python tune_cudanet.py ab --cnw X.cnw [--sizes 8,16,32,48] [--reps 20] [--rounds 5] [--level 1]
-      the whole pass as a CUDA graph and the products (eager), heuristic against tuned, as two nets in one process
-      timed in alternating rounds, medians printed
-
-MAYFLY_CUDANET_ACC16 and MAYFLY_CUDANET_TUNE_FILE are read as usual. Tuning times the card, so run both with nothing
-else on it (with another process on the card the tuner keeps its choices out of the file).
-"""
 import argparse
 import os
 import statistics
@@ -25,7 +14,6 @@ STEPS = ("qkv", "out", "ff1", "ff2", "heads")
 
 
 def sizes_arg(s):
-    """'1-48' or '8,16,32,48'."""
     out = []
     for part in s.split(","):
         if "-" in part:
@@ -37,7 +25,6 @@ def sizes_arg(s):
 
 
 def dummy(B):
-    """An empty board in every row (ids, hm, ep and cast zero), one legal move."""
     return (np.zeros((B, 64), np.int64), np.zeros((B, 4), np.float32), np.zeros(B, np.int64),
             np.zeros(B, np.int64), np.zeros((B, 1), np.int64), np.ones((B, 1), np.uint8))
 

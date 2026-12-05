@@ -1,15 +1,11 @@
 @echo off
-rem Builds mayfly_cppsearch with the network in C++, %OUT%\mayfly_cppsearch.cp313-win_amd64.pyd from pyext, search2
-rem and chess_core (/O2 /fp:precise), torchnet and net_backend2 (LibTorch with CUDA graphs, NET_GRAPH), linked against
-rem CPython 3.13 and torch 2.10's import libraries. The .pyd loads only beside the torch it was linked against, after
-rem `import torch`. It also carries the hand-tuned CUDA net (chess\cudanet). A .cnw file in the trace's place makes a
-rem tree on it. cudanet loads every CUDA library at runtime, so it adds no import library. every kernels_*.cu
-rem file is copied beside the .pyd, which is where CudaNet reads them from.
-rem Settings are environment variables.
-rem   TORCH_KIT  a folder with torch 2.10's include\, lib\ and cuda\include (required, see cudanet\bench_search.py)
-rem   CUDA_SHIM  host-only stand-ins for CUDA headers nvcc ships (default ..\cudanet\cuda_shim)
-rem   CUDA_KIT   the CUDA 12.8 headers cudanet builds against (default %CUDA_PATH%, set by NVIDIA's installer)
-rem   PY         the CPython 3.13 install with include\ and libs\ (default the base prefix of `python` on PATH)
+rem builds mayfly_cppsearch with the network in C++ (LibTorch with CUDA graphs) plus the hand tuned CUDA net
+rem the .pyd loads only beside the torch it was linked against, after import torch
+rem every kernels_*.cu file is copied beside the .pyd, thats where CudaNet reads them from
+rem   TORCH_KIT  a folder with torch 2.10 include\, lib\ and cuda\include (required, see cudanet\bench_search.py)
+rem   CUDA_SHIM  host only stand-ins for CUDA headers nvcc ships (default ..\cudanet\cuda_shim)
+rem   CUDA_KIT   the CUDA 12.8 headers (default %CUDA_PATH%, set by NVIDIAs installer)
+rem   PY         the CPython 3.13 install with include\ and libs\ (default the base prefix of python on PATH)
 rem   OUT        the output folder (default build)
 setlocal
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1

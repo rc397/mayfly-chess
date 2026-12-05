@@ -1,5 +1,4 @@
-// cudanet_capi.h over cudanet::CudaNet, the C ABI of cudanet.dll (Python reaches it through ctypes).
-// A handle is a new'd CudaNet. Every exception stops here and comes back as text in err.
+// every exception stops here and comes back as text in err
 #ifndef CUDANET_BUILD
 #define CUDANET_BUILD
 #endif
@@ -14,7 +13,6 @@
 
 namespace {
 
-// copy msg into err (err_len bytes, always NUL terminated, cut if it does not fit)
 void put(char* err, int err_len, const char* msg)
 {
     if (!err || err_len <= 0) return;
@@ -65,7 +63,7 @@ CUDANET_API int cudanet_evaluate(void* handle, int B, int wide, const int64_t* i
     return -1;
 }
 
-// returns the fingerprint's length (it may have been cut to buf_len - 1), or -1 on a null handle
+// returns the fingerprints length, or -1 on a null handle
 CUDANET_API int cudanet_fingerprint(void* handle, char* buf, int buf_len)
 {
     if (!handle) {

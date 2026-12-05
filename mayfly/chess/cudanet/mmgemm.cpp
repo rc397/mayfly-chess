@@ -1,4 +1,3 @@
-// See mmgemm.h.
 #include "mmgemm.h"
 
 #include <map>
@@ -101,10 +100,8 @@ void MmGemm::run(const MmCfg& cfg, const __half* X, const __half* W, const float
 
 MmCfg MmGemm::pick(int N, int K, int acc)
 {
-    // From gemm_bench at batch 48 on an RTX 3070 (best of interleaved rounds). fp16 accumulation uses 128 x 128 x 32
-    // tiles, 3 stages, 2 blocks an SM, warps 4 x 2 for out (N 1024, K 1024), 2 x 4 for ff2 (N 1024, K 2048), 2 x 2 for
-    // qkv and ff1. acc 2 keeps fp32 accumulators too, so it needs the registers of one block an SM, with 128 x 128 x 64,
-    // warps 4 x 2, 3 stages for every shape. Every pick must be instantiated in kernels_gemm.cu's backend list.
+    // from gemm_bench at batch 48 on an RTX 3070. every
+    // pick must be instantiated in kernels_gemm.cu
     if (acc == 2) return MmCfg{acc, 128, 128, 64, 4, 2, 3, 1};
     if (N == 1024 && K == 1024) return MmCfg{acc, 128, 128, 32, 4, 2, 3, 2};
     if (N == 1024) return MmCfg{acc, 128, 128, 32, 2, 4, 3, 2};

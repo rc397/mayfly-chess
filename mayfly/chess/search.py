@@ -1,15 +1,3 @@
-"""
-search.py is an early play-time search, policy-filtered negamax alpha-beta on the engine net.
-
-  leaf eval    the engine net's value head (win probability for the side to move)
-  move order   its policy head, top-K priors per node so the branching stays small
-  style        at the root, among moves within a small value margin of the best, the human style net
-               picks the move it likes most
-  endgame      Syzygy tablebases give exact play with five men or fewer, and the candidate filter
-               widens once few pieces remain
-
-  python chess/search.py [DEPTH=3] [TOPK=5]      # self-play sanity check, prints moves, nodes and timing
-"""
 import os, sys, time, torch, torch.nn.functional as F, chess, chess.syzygy
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from chess_net import ChessNet, board_to_ids, move_to_idx
@@ -28,7 +16,7 @@ class SearchPlayer:
         self.engine = _load(engine_ckpt or os.path.join(HERE, "ckpt_chess_net.pt"), device)
         hp = human_ckpt or os.path.join(HERE, "ckpt_human_net.pt")
         self.human = _load(hp, device) if os.path.exists(hp) else None
-        self.tb = None                                       # Syzygy endgame tablebases (exact <=5-man play)
+        self.tb = None                                       # syzygy tablebases
         tb_path = tb_path or paths.under("syzygy")
         try:
             if os.path.isdir(tb_path) and any(f.endswith(".rtbw") for f in os.listdir(tb_path)):
@@ -55,7 +43,7 @@ class SearchPlayer:
     def _eff_topk(self, board):                              # widen the candidate filter in the endgame
         return max(self.topk, 8) if self._men(board) <= 12 else self.topk
 
-    def _tb_score(self, board):                              # exact <=5-man value, side-to-move POV, else None
+    def _tb_score(self, board):
         if self.tb is None or self._men(board) > 5:
             return None
         try:
@@ -64,7 +52,7 @@ class SearchPlayer:
             return None
         return 0.99 if wdl > 0 else (-0.99 if wdl < 0 else 0.0)
 
-    def _tb_root_move(self, board):                          # optimal tablebase move (WDL, DTZ tiebreak), else None
+    def _tb_root_move(self, board):
         if self.tb is None or self._men(board) > 5:
             return None
         best, best_key = None, None
@@ -111,11 +99,11 @@ class SearchPlayer:
         if not legal:
             return None
         self.nodes = 0
-        tb_mv = self._tb_root_move(board)                    # perfect play once <=5 men on the board
+        tb_mv = self._tb_root_move(board)
         if tb_mv is not None:
             return (tb_mv, [(tb_mv, 0.99)]) if return_scores else tb_mv
         _, logits, flip = self._eval(board)
-        roots = self._ordered(board, logits, flip, max(self._eff_topk(board), 6))   # candidates at the root
+        roots = self._ordered(board, logits, flip, max(self._eff_topk(board), 6))
         scored = []
         for m in roots:
             board.push(m)

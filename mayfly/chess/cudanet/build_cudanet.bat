@@ -1,10 +1,8 @@
 @echo off
-rem Builds build\cudanet.dll from every chess\cudanet\*.cpp except cudanet_backend.cpp (the search adapters, which go
-rem into mayfly_cppsearch instead, see the top of cudanet_backend.cpp). No CUDA import library is linked, because
-rem cuda_dyn loads nvcuda, cudart, cuBLASLt and NVRTC at runtime. The kernels are CUDA C compiled by NVRTC on first use,
-rem so the kernels_*.cu files are copied beside the dll.
-rem   CUDA_KIT  the CUDA 12.8 headers, an environment variable (default %CUDA_PATH%, set by NVIDIA's installer). Only
-rem             include\ is read at build time.
+rem builds build\cudanet.dll from every chess\cudanet\*.cpp except cudanet_backend.cpp
+rem no CUDA import library, cuda_dyn loads the libraries at runtime
+rem the kernels are compiled by NVRTC on first use, so the kernels_*.cu files are copied beside the dll
+rem   CUDA_KIT  the CUDA 12.8 headers (default %CUDA_PATH%, set by NVIDIAs installer)
 setlocal enabledelayedexpansion
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"

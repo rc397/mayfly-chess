@@ -1,12 +1,3 @@
-r"""
-Set the flags byte on shards written before it existed.
-
-The flags byte was carved out of reserved space after some Lichess shards were written, so they read
-as auxiliary-invalid although they carry real king safety and pawn structure. The record size is
-unchanged, so this edits the byte in place.
-
-  python chess/patch_flags.py <dir> <prefix> <0|1>
-"""
 import os, sys, glob
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

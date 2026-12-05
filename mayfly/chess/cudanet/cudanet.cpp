@@ -1,6 +1,3 @@
-// See cudanet.h and cudanet_spec.h.
-// The forward pass on one non-blocking stream: one pinned upload, the trunk and the heads product (a CUDA graph per
-// batch size, captured on its first use), heads_post outside the graph (it depends on wide), one pinned download.
 #include "cudanet.h"
 
 #ifdef _WIN32
@@ -34,14 +31,12 @@
 
 #include <cuda_fp16.h>
 
-// a CUDA runtime call through the loaded DLL, thrown on failure
 #define RT(call) check_rt(cuda().call, #call)
 
 namespace cudanet {
 
 namespace {
 
-// the directory of the module (DLL or exe) this code is linked into
 std::string module_dir()
 {
 #ifdef _WIN32
@@ -54,7 +49,7 @@ std::string module_dir()
         const DWORD n = GetModuleFileNameW(mod, buf.data(), static_cast<DWORD>(buf.size()));
         if (n == 0) return ".";
         if (n < buf.size()) { buf.resize(n); break; }
-        buf.resize(buf.size() * 2);   // truncated: try a longer buffer
+        buf.resize(buf.size() * 2);   // truncated, try a longer buffer
     }
     std::wstring w(buf.begin(), buf.end());
     const size_t cut = w.find_last_of(L"\\/");
@@ -77,7 +72,6 @@ std::string pick_kernel_dir(const std::string& given)
     return module_dir();
 }
 
-// the largest batch: env MAYFLY_CUDANET_MAX_BATCH (1..kMaxBatchLimit), else kMaxBatch
 int pick_max_batch()
 {
     const char* e = std::getenv("MAYFLY_CUDANET_MAX_BATCH");
@@ -97,9 +91,8 @@ std::string join(const std::string& dir, const char* file)
     return (last == '\\' || last == '/') ? dir + file : dir + "\\" + file;
 }
 
-// Byte offsets of the inputs in the pinned staging block and in its device twin, one copy per batch.
-// ids, hm, ep, cast and I start at offsets that depend on B alone, so a graph per B stays valid. Only M moves with
-// wide, and M is read by heads_post, which runs outside the graph. Every offset is a multiple of 8.
+// ids, hm, ep, cast and I sit at offsets that depend on B alone so a graph per B
+// stays valid. only M moves with wide, and heads_post reads it outside the graph
 struct InLayout {
     size_t ids, hm, ep, cast, I, M, total;
 };
@@ -118,14 +111,10 @@ InLayout in_layout(int B, int wide)
     return l;
 }
 
-// the steps profile() times, in pass order, the names ending with the whole pass as a graph
 enum ProfOp { kPEmbed, kPLn1, kPQkv, kPAtt, kPOut, kPLn2, kPFf1, kPGelu, kPFf2, kPCls, kPHeads, kProfOps };
 const char* const kProfNames = "embed,ln1,qkv,attention,out,ln2,ff1,gelu,ff2,cls_ln,heads,graph_pass";
 constexpr size_t kProfMarks = 2 + 8 * kLayers + 2;   // the start, embed, eight a layer, cls_ln, heads
 
-// eval_times() slots are host milliseconds (inputs into staging, queueing the upload, the pass, heads_post and the
-// download, waiting for the batch, outputs out), card milliseconds (upload, the pass, heads_post, download), then
-// the batches and the eager passes among them
 enum EtSlot {
     kEtStage, kEtUpQ, kEtPassQ, kEtTailQ, kEtWait, kEtOut, kEtUp, kEtPass, kEtPost, kEtDown, kEtBatches, kEtEager,
     kEtCount
@@ -133,7 +122,6 @@ enum EtSlot {
 const char* const kEtNames =
     "h_stage,h_queue_upload,h_queue_pass,h_queue_tail,h_wait,h_out,g_upload,g_pass,g_post,g_download,batches,eager";
 
-// one layer's weights on the device
 struct LayerW {
     const float *n1_g, *n1_b, *qkv_b, *out_b, *n2_g, *n2_b, *ff1_b, *ff2_b;
     const __half *qkv_w, *out_w, *ff1_w, *ff2_w;
@@ -143,25 +131,22 @@ struct LayerW {
 
 struct CudaNet::Impl {
     int device = 0;
-    bool live = false;        // cuda() loaded: the destructor may call it
-    bool use_graph = true;    // env MAYFLY_CUDANET_GRAPH=0 turns graphs off, and so does a failed capture
-    bool acc16 = false;       // env MAYFLY_CUDANET_ACC16=1: the qkv and ff1 products accumulate in fp16
-    bool acc16_all = false;   // env MAYFLY_CUDANET_ACC16=2: the out and ff2 products too (into r, added by the norms)
-    bool att_mma = true;      // env MAYFLY_CUDANET_ATT=0: attention on the scalar kernel instead of tensor cores
-    bool fuse = false;        // env MAYFLY_CUDANET_FUSE=1: kernels_fuse.cu (same bits, fewer passes over x)
-    bool gelu_epi = false;    // env MAYFLY_CUDANET_GELU_EPI=1: GELU in the ff1 product's epilogue (tanh, not erf)
-    // env MAYFLY_CUDANET_GEMM: kernels_gemm.cu instead of cuBLASLt for the products in MAYFLY_CUDANET_GEMM_OPS, with
-    // GELU fused into ff1 and the out and ff2 residuals added straight into x (no r, no add in the norms).
-    //   1  fp16 accumulation, default ops out,ff1,ff2 (qkv stays on cuBLASLt, which was a little faster there)
-    //   2  fp16 within each k tile of 64, then fp32, for about fp32 accuracy and faster than cuBLASLt's fp32
-    //      accumulation, default ops qkv,out,ff1,ff2
+    bool live = false;
+    bool use_graph = true;    // MAYFLY_CUDANET_GRAPH=0 turns graphs off, so does a failed capture
+    bool acc16 = false;       // MAYFLY_CUDANET_ACC16=1, the qkv and ff1 products accumulate in fp16
+    bool acc16_all = false;   // ACC16=2, the out and ff2 products too
+    bool att_mma = true;      // MAYFLY_CUDANET_ATT=0 puts attention on the scalar kernel instead of tensor cores
+    bool fuse = false;        // MAYFLY_CUDANET_FUSE=1, same bits, fewer passes over x
+    bool gelu_epi = false;    // MAYFLY_CUDANET_GELU_EPI=1, GELU in the ff1 epilogue (tanh, not erf)
+    // MAYFLY_CUDANET_GEMM, kernels_gemm.cu instead of cuBLASLt. 1 is fp16 accumulation (qkv stays
+    // on cuBLASLt, it was a little faster there), 2 is fp16 within each k tile of 64 then fp32
     int mm_acc = 0;
-    int mm_min_b = 1;   // env MAYFLY_CUDANET_GEMM_MINB: cuBLASLt below this batch size (default 24 for 1, 4 for 2)
+    int mm_min_b = 1;   // cuBLASLt below this batch size
     enum { kMmQkv, kMmOut, kMmFf1, kMmFf2, kMmOps };
     std::array<bool, kMmOps> mm_use{};
     std::array<MmCfg, kMmOps> mm_cfg{};
     std::unique_ptr<MmGemm> mm;
-    int max_batch = kMaxBatch;   // env MAYFLY_CUDANET_MAX_BATCH: the buffers' size in positions
+    int max_batch = kMaxBatch;
 
     std::unique_ptr<Weights> w;
     std::unique_ptr<KernelModule> trunk, heads, fused;
@@ -169,7 +154,6 @@ struct CudaNet::Impl {
                k_att_mma = nullptr, k_gelu = nullptr, k_cls = nullptr, k_post = nullptr;
     CUfunction k_embed_ln = nullptr, k_add_ln_keep = nullptr, k_add2_ln = nullptr, k_cls_add2 = nullptr;   // fuse
 
-    // embedding tables, the final norm and the heads
     const float *piece = nullptr, *pos = nullptr, *cls_tok = nullptr, *cast_w = nullptr, *cast_b = nullptr,
                 *hm_emb = nullptr, *ep_mark = nullptr, *ln_g = nullptr, *ln_b = nullptr, *heads_b = nullptr;
     const __half* heads_w = nullptr;
@@ -178,15 +162,14 @@ struct CudaNet::Impl {
     cudaStream_t stream = nullptr;
     std::unique_ptr<Gemm> gemm;
 
-    // device buffers, sized for max_batch (cudanet_spec.h "the buffers")
     float* x = nullptr;
     __half *h = nullptr, *qkv = nullptr, *att = nullptr, *ff = nullptr, *cls = nullptr;
-    __half* r = nullptr;             // acc16_all: the out or ff2 product before it joins x
-    __half* r2 = nullptr;            // acc16_all with fuse: the ff2 product (r keeps the out product)
+    __half* r = nullptr;             // acc16_all, the out or ff2 product before it joins x
+    __half* r2 = nullptr;            // acc16_all with fuse, the ff2 product
     float* logits = nullptr;
     unsigned char* d_in = nullptr;   // the inputs, laid out by in_layout
     float* d_out = nullptr;          // pol [B*wide], val [B], qv [B*wide], back to back
-    // pinned host staging in the same layouts, and a second pair for a batch queued behind another (begin/end)
+    // pinned host staging in the same layouts, plus a second pair for a batch queued behind another
     unsigned char* h_in = nullptr;
     float* h_out = nullptr;
     unsigned char* h_in2 = nullptr;
@@ -195,9 +178,8 @@ struct CudaNet::Impl {
     std::vector<cudaGraphExec_t> exec;   // by B, max_batch + 1 slots, null until captured
     std::mutex mu;
 
-    // profile(): an event after each step of an eager pass, only while prof_on
     bool prof_on = false;
-    std::vector<cudaEvent_t> prof_ev;   // kProfMarks, then two around the graph pass
+    std::vector<cudaEvent_t> prof_ev;
     std::array<int, kProfMarks> prof_op{};
     size_t prof_n = 0;
 
@@ -208,19 +190,17 @@ struct CudaNet::Impl {
         prof_op[prof_n++] = op;
     }
 
-    // begin/end: the batches on the card, oldest first. A second one only when the search's pipeline queues its
-    // next batch behind the last: it gets the other staging pair (slot) and waits on the first's done event.
+    // batches on the card, oldest first. a second one only when
+    // the pipeline queues its next batch behind the last
     struct Fly {
         int B, wide, slot;
-        bool ev;   // done_ev[slot] was recorded after its download
+        bool ev;
     };
     std::array<Fly, 2> fly{};
     int fly_n = 0;
     std::array<cudaEvent_t, 2> done_ev{};
-    long long eager_n = 0;   // passes run eager (a batch size's first use, or graphs off)
+    long long eager_n = 0;   // passes run eager (a batch sizes first use, or graphs off)
 
-    // with eval_times_on, host clocks and five events around each batch (before the upload, after it, after the pass,
-    // after heads_post, after the download), one set a slot, summed into et by end
     bool et_on = false;
     std::array<std::array<cudaEvent_t, 5>, 2> et_ev{};
     std::array<double, kEtCount> et{};
@@ -230,7 +210,7 @@ struct CudaNet::Impl {
     {
         if (et_on) RT(cudaEventRecord(et_ev[static_cast<size_t>(slot)][static_cast<size_t>(i)], stream));
     }
-    void et_add(int slot)   // host milliseconds since et_t0 into et[slot], then et_t0 = now
+    void et_add(int slot)
     {
         if (!et_on) return;
         const auto now = std::chrono::steady_clock::now();
@@ -244,8 +224,7 @@ struct CudaNet::Impl {
     const float* f32(const std::string& name) const { return static_cast<const float*>(w->ptr(name)); }
     const __half* f16(const std::string& name) const { return static_cast<const __half*>(w->ptr(name)); }
 
-    // a kernel on the stream, through cuLaunchKernel directly (nvrtc_loader.h's launch_kernel does the same).
-    // Each argument is passed by value with the exact type the kernel takes.
+    // each argument goes by value with the exact type the kernel takes
     template <class... A>
     void run(CUfunction f, const LaunchCfg& c, A... a)
     {
@@ -299,12 +278,11 @@ void CudaNet::Impl::init(const std::string& path, int dev, const std::string& ke
     device = dev;
     max_batch = pick_max_batch();   // a bad value fails before anything is loaded
     exec.assign(static_cast<size_t>(max_batch) + 1, nullptr);
-    cuda();   // loads the DLLs, throws naming the missing one
+    cuda();
     live = true;
     RT(cudaSetDevice(device));
     RT(cudaFree(nullptr));   // the primary context exists and is current before the modules load into it
 
-    // the weights, refused unless they are the spec's network
     w = std::make_unique<Weights>(path, device);
     check_numbers(path);
     piece = f32("piece");
@@ -335,7 +313,6 @@ void CudaNet::Impl::init(const std::string& path, int dev, const std::string& ke
     heads_w = f16("heads_w");
     heads_b = f32("heads_b");
 
-    // the kernels, compiled for this device
     const std::string dir = pick_kernel_dir(kernel_dir);
     trunk = std::make_unique<KernelModule>(read_text_file(join(dir, "kernels_trunk.cu")), "kernels_trunk", device);
     heads = std::make_unique<KernelModule>(read_text_file(join(dir, "kernels_heads.cu")), "kernels_heads", device);
@@ -363,13 +340,12 @@ void CudaNet::Impl::init(const std::string& path, int dev, const std::string& ke
             mm_cfg[i] = MmGemm::pick(nk[i][0], nk[i][1], mm_acc);
         }
         mm = std::make_unique<MmGemm>(dir, device, stream);
-        // On an RTX 3070 with fp16 accumulation cuBLASLt was faster up to batch 16 and the hand-written products
-        // from 32. In mode 2 they were faster than cuBLASLt's fp32 accumulation from 8.
+        // on an RTX 3070 with fp16 accumulation cuBLASLt was faster
+        // up to batch 16, the hand written products from 32
         const char* mb = std::getenv("MAYFLY_CUDANET_GEMM_MINB");
         mm_min_b = mb && mb[0] ? std::atoi(mb) : (mm_acc == 2 ? 4 : 24);
     }
 
-    // every buffer once, for the largest batch
     const size_t rows = static_cast<size_t>(max_batch) * kTokens;
     dalloc(x, rows * kD);
     dalloc(h, rows * kD);
@@ -410,7 +386,8 @@ void CudaNet::Impl::init(const std::string& path, int dev, const std::string& ke
     const char* ge = std::getenv("MAYFLY_CUDANET_GELU_EPI");
     gelu_epi = ge && ge[0] == '1';
     if (gelu_epi) {
-        // every batch size's ff1 plan now, so a missing algorithm turns the epilogue off for all of them
+        // every batch sizes ff1 plan now, so a missing
+        // algorithm turns the epilogue off for all of them
         const Mode mg = acc16 ? Mode::F16_GELU_BIAS_ACC16 : Mode::F16_GELU_BIAS;
         try {
             for (int b = 1; b <= max_batch; ++b) gemm->plan(b * kTokens, kFF, kD, mg);
@@ -450,7 +427,6 @@ CudaNet::Impl::~Impl()
     } catch (...) {
         // never throw from a destructor
     }
-    // the modules and the weights free themselves
 }
 
 void CudaNet::Impl::check_batch(int B) const
@@ -461,7 +437,6 @@ void CudaNet::Impl::check_batch(int B) const
     throw std::runtime_error(msg);
 }
 
-// The whole pass from the uploaded inputs to the logits, for B positions. Pointers depend on B alone.
 void CudaNet::Impl::forward_kernels(int B)
 {
     const int rows = B * kTokens;
@@ -482,8 +457,6 @@ void CudaNet::Impl::forward_kernels(int B)
     mark(kPEmbed);
     const Mode m16 = acc16 ? Mode::F16_BIAS_ACC16 : Mode::F16_BIAS;
     const Mode mff1 = !gelu_epi ? m16 : (acc16 ? Mode::F16_GELU_BIAS_ACC16 : Mode::F16_GELU_BIAS);
-    // products still to be added into x, the out product in r (fuse keeps it there) and the ff2 product in r2 (fuse)
-    // or r (no fuse). The gemm's residual epilogues add straight into x and leave nothing pending.
     bool pend_out = false, pend_ff2 = false;
     const bool use_mm = mm && B >= mm_min_b;   // per batch size, so each captured graph keeps its own choice
     __half* const rff2 = fuse ? r2 : r;
@@ -491,7 +464,7 @@ void CudaNet::Impl::forward_kernels(int B)
     for (const LayerW& l : L) {
         if (first && fuse)
             ;   // embed_ln wrote h
-        else if (pend_out && pend_ff2)   // fuse: r and r2 both join x here
+        else if (pend_out && pend_ff2)   // fuse, r and r2 both join x here
             run(k_add2_ln, launch::layernorm(rows), x, r, r2, l.n1_g, l.n1_b, h, rows, eps);
         else if (pend_out || pend_ff2)
             run(k_add_ln, launch::layernorm(rows), x, pend_out ? r : rff2, l.n1_g, l.n1_b, h, rows, kD, eps);
@@ -517,7 +490,7 @@ void CudaNet::Impl::forward_kernels(int B)
         } else if (acc16_all) {
             gemm->linear(att, l.out_w, l.out_b, r, rows, kD, kD, Mode::F16_BIAS_ACC16);
             mark(kPOut);
-            if (fuse) {   // x + r in registers only, and the next first norm adds r again
+            if (fuse) {   // x + r in registers only, the next first norm adds r again
                 run(k_add_ln_keep, launch::layernorm(rows), x, r, l.n2_g, l.n2_b, h, rows, eps);
                 pend_out = true;
             } else {
@@ -566,13 +539,12 @@ std::vector<double> CudaNet::Impl::profile(int B, int reps)
     if (reps < 1) reps = 1;
     std::lock_guard<std::mutex> lock(mu);
     RT(cudaSetDevice(device));
-    // an empty board in every row, with ids, hm, ep and cast all zero
     RT(cudaMemsetAsync(d_in, 0, in_layout(B, 1).I, stream));
     if (prof_ev.empty()) {
         prof_ev.assign(kProfMarks + 2, nullptr);
         for (auto& e : prof_ev) RT(cudaEventCreateWithFlags(&e, cudaEventDefault));
     }
-    forward_kernels(B);   // warm-up: plans cached, lazily loaded kernels loaded
+    forward_kernels(B);   // warm-up, plans cached and lazy kernels loaded
     std::vector<double> ms(kProfOps + 1, 0.0);
     for (int r = 0; r < reps; ++r) {
         prof_n = 0;
@@ -591,7 +563,6 @@ std::vector<double> CudaNet::Impl::profile(int B, int reps)
             ms[static_cast<size_t>(prof_op[i])] += t;
         }
     }
-    // the whole pass as the search runs it (forward captures the graph on its first use of B)
     forward(B);
     cudaEvent_t a = prof_ev[kProfMarks], b = prof_ev[kProfMarks + 1];
     for (int r = 0; r < reps; ++r) {
@@ -607,7 +578,7 @@ std::vector<double> CudaNet::Impl::profile(int B, int reps)
     return ms;
 }
 
-// Record forward_kernels(B) as a graph. It runs nothing, since the eager pass before it already filled the buffers.
+// runs nothing, the eager pass before it already filled the buffers
 void CudaNet::Impl::capture(int B)
 {
     RT(cudaStreamSynchronize(stream));
@@ -635,24 +606,20 @@ void CudaNet::Impl::forward(int B)
         RT(cudaGraphLaunch(e, stream));
         return;
     }
-    // the first use of B (or graphs off) runs eager, which gives this call's numbers and the warm-up a capture
-    // needs (cuBLASLt plans cached, lazily loaded kernels loaded)
+    // first use of B runs eager, which is also the warm-up a capture needs
     eager_n++;
     forward_kernels(B);
     if (!use_graph) return;
     try {
         capture(B);
     } catch (const std::exception& ex) {
-        // a capture that fails costs speed, never a move, so run eager from now on
+        // a failed capture costs speed, never a move
         std::fprintf(stderr, "cudanet: CUDA graph capture failed at B=%d, eager from now on: %.300s\n", B, ex.what());
         use_graph = false;
         cuda().cudaGetLastError();
     }
 }
 
-// evaluate's first half queues on the stream the inputs into pinned staging, one upload, the pass, heads_post and
-// one download. `queued` (begin, not evaluate) records a done event after the download, so end can wait for this
-// batch alone while a later one is queued behind it. The caller holds mu.
 void CudaNet::Impl::begin_locked(int B, int wide, const int64_t* ids, const float* cast, const int64_t* hm,
                                  const int64_t* ep, const int64_t* I, const uint8_t* M, bool queued)
 {
@@ -668,7 +635,6 @@ void CudaNet::Impl::begin_locked(int B, int wide, const int64_t* ids, const floa
     RT(cudaSetDevice(device));   // the calling thread may not be the one that built us
     if (et_on) et_t0 = std::chrono::steady_clock::now();
 
-    // the inputs into pinned staging, then one upload
     const size_t b = static_cast<size_t>(B), wd = static_cast<size_t>(wide);
     const InLayout lay = in_layout(B, wide);
     std::memcpy(hin + lay.ids, ids, sizeof(int64_t) * b * 64);
@@ -689,7 +655,6 @@ void CudaNet::Impl::begin_locked(int B, int wide, const int64_t* ids, const floa
     et_add(kEtPassQ);
     if (et_on) et[kEtEager] += static_cast<double>(eager_n - eager_before);
 
-    // _collect's arithmetic at this call's wide, then one download
     const float* lg = logits;
     const int64_t* I_d = reinterpret_cast<const int64_t*>(d_in + lay.I);
     const uint8_t* M_d = reinterpret_cast<const uint8_t*>(d_in + lay.M);
@@ -706,8 +671,6 @@ void CudaNet::Impl::begin_locked(int B, int wide, const int64_t* ids, const floa
     fly[static_cast<size_t>(fly_n++)] = Fly{B, wide, slot, queued};
 }
 
-// evaluate's second half waits for the oldest batch begin_locked queued (the whole stream when it is the only
-// one), then copies its outputs out of pinned staging. The caller holds mu.
 void CudaNet::Impl::end_locked(float* pol, float* val, float* qv)
 {
     if (!fly_n) throw std::runtime_error("cudanet: end with no batch on the card");

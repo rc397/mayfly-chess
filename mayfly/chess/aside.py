@@ -1,15 +1,3 @@
-"""Let timed games have the GPU to themselves while the trainer waits.
-
-A search spends most of its time on the GPU, so a clock match beside the trainer would be unfair. The
-holder keeps a flag file fresh while it plays, and the trainer waits between steps while the flag is fresh.
-
-    holder (clock_gate.py)   with aside.hold(path): ...   touches the flag every 2 s, removes it at the end
-    trainer (train_av.py)    Aside(path, beat).wait(it, say) before each step, returns the seconds waited
-
-A holder that dies stops touching the flag, so the trainer resumes within FRESH seconds. One hold lasts at
-most CAP seconds, after which the trainer ignores the flag until it has gone stale once. A waiting trainer
-touches a heartbeat file so supervise.py does not take it for a stuck one.
-"""
 import os
 import threading
 import time
@@ -34,8 +22,6 @@ def fresh(path, fresh_for=FRESH):
 
 
 class hold:
-    """Hold the flag while the block runs. It is removed at the end, or goes stale if the process dies."""
-
     def __init__(self, path, touch=TOUCH):
         self.path, self.touch, self._stop = path, touch, threading.Event()
 
@@ -64,12 +50,10 @@ class hold:
 
 
 class Aside:
-    """The trainer's side, call wait() between steps."""
-
     def __init__(self, path, beat_path, fresh_for=FRESH, cap=CAP, beat=BEAT, poll=0.5):
         self.path, self.beat_path = path, beat_path
         self.fresh_for, self.cap, self.beat, self.poll = fresh_for, cap, beat, poll
-        self.capped = False                 # the last hold ran out its cap and the flag has not gone stale since
+        self.capped = False
         self.total = 0.0
 
     def wait(self, it=0, say=print):

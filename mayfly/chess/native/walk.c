@@ -1,28 +1,5 @@
-/* MayFly's descent, unwind and backup in C (timing_fixes, v5). It walks the existing Python Node objects
-   and their numpy float32 rows. A prototype of this descent ran 8 to 9 times faster than _descend with the
-   compiled pick, bit for bit.
-
-   descend(root, params, stats, collided, terminal_cb, fm_cb, pick_cb) -> (path, parent, a) or None
-       params = (q_n0, c1, c2, explore_growth, explore_base, forcing, forcing_after, forcing_apart)
-       MCTS._descend for the selection v5 plays: _pick_fast's case (q_init, puct_v, no q_floor, no
-       sigma_done, no mlh, no root check, no shortlist) with a virtual mean and no graph search. The pick
-       is pick.c's arithmetic, operation for operation, and the forcing guard is _pick_fast's. The parts
-       that stay in Python are called back. terminal_cb(path, node) backs up a terminal as _descend does
-       (mate_dist, moves-left), fm_cb(node) builds node.FM the first time the forcing guard asks, and
-       pick_cb(node, is_root, ply1) -> (a, q, forced) picks at a node the fast arithmetic cannot serve (no
-       q head row, no prior weight, a row that is not contiguous float32), which is _pick_fast itself. A
-       collision is appended to `collided` (held, collide 2) or, with None there, taken back as _unwind.
-   unwind(path)                  MCTS._unwind
-   backup(path, leaf_value)      MCTS._backup for power_p 1 with proofs and moves-left off; leaf_value
-                                 is a Python float, as mcts.py checks before it calls, so v is a double
-                                 exactly as there
-   expand_rows(logits, idx, temp, k)   _expand's float64 softmax prior and its five zero rows, behind a
-                                 check against numpy when mcts.py loads it
-   Every float32 operation is numpy's, in the same order, one rounding each (NEP 50, a Python float
-   meeting a float32 array is cast to float32 first). W[a] += x is W[a] + (float)x, and _backup's
-   W[a] += v - x is W[a] + (float)(v - x) with v - x a double. sqrt is correctly rounded on both sides,
-   and log is the same C runtime function Python's math.log calls. MSVC /fp:precise with no /arch flag
-   never fuses a multiply and an add (setup.py). harness.py proves it on the stub and the real network. */
+/* walks the existing python Node objects and their numpy float32 rows. a prototype
+ * ran 8 to 9 times faster than _descend with the compiled pick, bit for bit */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <structmember.h>
@@ -69,7 +46,6 @@ static PyObject *setup(PyObject *self, PyObject *cls)
 
 #define SLOT(o, off) (*(PyObject **)((char *)(o) + (off)))
 
-/* the data of a 1-D C-contiguous float32 array of length k (any length when k < 0), else NULL */
 static float *f32(PyObject *a, Py_ssize_t k)
 {
     if (!a || !PyArray_Check(a)) return NULL;
@@ -99,8 +75,7 @@ static int bump(PyObject *stats, PyObject *key)
     return r;
 }
 
-/* node.sum_n = node.sum_n + d, on whatever number it holds (an int 0 at birth, an int after the ponder
-   discount, a float after a visit), exactly as `node.sum_n += 1.0` and `-= 1.0` do */
+/* on whatever number it holds, an int 0 at birth, a float after a visit */
 static int add_sum(PyObject *node, double d)
 {
     PyObject *old = SLOT(node, o_sum_n);
@@ -115,7 +90,7 @@ static int add_sum(PyObject *node, double d)
     return 0;
 }
 
-/* one step of a path: (node, a, x), x None for a forced visit kept apart from the root */
+/* one step of a path is (node, a, x), x None for a forced visit kept apart from the root */
 static int step_parts(PyObject *st, PyObject **nd, Py_ssize_t *a, PyObject **px)
 {
     if (!PyTuple_Check(st) || PyTuple_GET_SIZE(st) != 3) { PyErr_SetString(PyExc_TypeError, "a path step"); return -1; }
@@ -127,7 +102,6 @@ static int step_parts(PyObject *st, PyObject **nd, Py_ssize_t *a, PyObject **px)
     return 0;
 }
 
-/* MCTS._unwind, N[a] -= 1.0, W[a] -= x, sum_n -= 1.0, F[a] -= 1.0, X[a] -= x, with x cast to float32 */
 static int do_unwind(PyObject *path)
 {
     if (!PyList_Check(path)) { PyErr_SetString(PyExc_TypeError, "path"); return -1; }
@@ -159,12 +133,6 @@ static PyObject *unwind(PyObject *self, PyObject *path)
     Py_RETURN_NONE;
 }
 
-/* MCTS._backup for power_p 1, proofs off and moves-left off:
-       W[a] += v - x    ->  W[a] = W[a] + (float)(v - x)
-       V2[a] += v * v   ->  V2[a] = V2[a] + (float)(v * v)
-       F[a] -= 1.0      ->  F[a] = F[a] - 1.0f
-       X[a] -= x        ->  X[a] = X[a] - (float)x
-   v and x doubles, as the Python floats they are there. The sign turns at every step, kept-apart ones too. */
 static PyObject *backup(PyObject *self, PyObject *args)
 {
     PyObject *path;
@@ -256,7 +224,7 @@ static PyObject *descend(PyObject *self, PyObject *args)
         double xd = 0.0;
         int forced = 0;
         if (!n || k <= 0 || !w || !p || !q0 || !v2 || !F || !X || n0 <= 0.0) {
-            /* _pick_fast hands such a node to _pick; this hands it to _pick_fast */
+            /* _pick_fast hands such a node to _pick, this hands it to _pick_fast */
             PyObject *r = PyObject_CallFunction(pick_cb, "OOO", node, node == root ? Py_True : Py_False,
                                                 plen == 1 ? Py_True : Py_False);
             if (!r) goto fail;
@@ -283,7 +251,6 @@ static PyObject *descend(PyObject *self, PyObject *args)
                 if (moves_left < 0) goto fail;
             }
             if (moves_left) {
-                /* _pick_fast's forcing guard, the least-visited capture or check below `forcing` visits */
                 PyObject *fm = SLOT(node, o_FM);
                 if (!fm || fm == Py_None) {
                     PyObject *r = PyObject_CallFunctionObjArgs(fm_cb, node, NULL);
@@ -312,7 +279,7 @@ static PyObject *descend(PyObject *self, PyObject *args)
                 }
             }
             if (a < 0) {
-                /* pick.c, operation for operation, with the scalars _pick_fast hands it */
+                /* pick.c operation for operation */
                 const double N = sum_n >= 1.0 ? sum_n : 1.0;
                 const double grow = eg > 0.0 ? 1.0 + eg * log((N + eb) / eb) : 0.0;
                 const float sqf = (float)sqrt(N), lgf = (float)log(N + 1.0), grf = (float)grow;
@@ -357,7 +324,7 @@ static PyObject *descend(PyObject *self, PyObject *args)
                 else { a = best; xd = (double)bestq; }
             }
         }
-        /* the virtual mean, where x is the q selection read, a Python float, which numpy adds as a float32 */
+        /* x is the q selection read, a python float, which numpy adds as a float32 */
         const float x = (float)xd;
         n[a] = n[a] + 1.0f;
         w[a] = w[a] + x;
@@ -373,8 +340,6 @@ static PyObject *descend(PyObject *self, PyObject *args)
         if (!st || PyList_Append(path, st)) { Py_XDECREF(st); Py_DECREF(pa); goto fail; }
         Py_DECREF(st);
         if (apart && forced && plen + 1 == 2) {
-            /* kept apart from the root, so the root step's visit comes back out of its edge as _unwind would
-               take it, leaving only root.sum_n (the budget), and x None marks the step */
             PyObject *s0 = PyList_GET_ITEM(path, 0), *r, *rx;
             Py_ssize_t ra;
             if (step_parts(s0, &r, &ra, &rx) || rx == Py_None) {
@@ -426,8 +391,7 @@ done:
     return result;
 }
 
-/* numpy's DOUBLE_pairwise_sum (numpy/_core/src/umath/loops_utils.h.src) over a contiguous row, which is what a
-   float64 add.reduce of a 1-D array computes, added to the reduction's identity 0.0 */
+/* numpys pairwise sum over a contiguous row, what a float64 add.reduce computes */
 static double pairwise(const double *a, Py_ssize_t n)
 {
     if (n < 8) {
@@ -454,15 +418,6 @@ static double pairwise(const double *a, Py_ssize_t n)
     return pairwise(a, n2) + pairwise(a + n2, n - n2);
 }
 
-/* expand_rows(logits, idx, temp, k) -> (P, N, W, V2, F, X), or None for numpy's own path
-   _expand's prior and its five zero rows of length k (timing_fixes), the numbers numpy computes:
-       z = (logits if idx is None else logits[idx]).astype(np.float64)
-       if temp != 1.0: z /= temp
-       z -= z.max(); p = np.exp(z); P = (p / p.sum()).astype(np.float32)
-   None when np.add.reduce(z) is not finite (a NaN or an infinity, which _expand's guard handles) and for
-   anything but a 1-D float32 row. exp is the C runtime's, which is numpy's float64 exp on a machine
-   without AVX-512, and the sums are numpy's pairwise sum. mcts.py compares both, and whole rows, with
-   numpy when it loads this module, and leaves this function unused on a machine where any differs. */
 static PyObject *expand_rows(PyObject *self, PyObject *args)
 {
     PyObject *ol, *oi;
@@ -527,8 +482,7 @@ out:
     return res;
 }
 
-/* the two primitives on their own, for mcts.py's check at load, where a float32 rounding cannot hide a
-   difference (exp over a float64 row, and the pairwise sum of one) */
+/* the two primitives on their own, for the check mcts.py does at load */
 static PyObject *check_exp(PyObject *self, PyObject *o)
 {
     PyArrayObject *a = (PyArrayObject *)PyArray_FROMANY(o, NPY_FLOAT64, 1, 1, NPY_ARRAY_C_CONTIGUOUS | NPY_ARRAY_ALIGNED);

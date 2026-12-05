@@ -1,7 +1,6 @@
 @echo off
-rem Builds bench\build\gemm_bench.exe, which times kernels_gemm.cu against cuBLASLt (see gemm_bench.cpp).
-rem Runs from any directory. The kernels are read from chess\cudanet (gemm_bench --src).
-rem   CUDA_KIT  the CUDA 12.8 headers, an environment variable (default %CUDA_PATH%, set by NVIDIA's installer)
+rem builds bench\build\gemm_bench.exe, runs from any directory
+rem   CUDA_KIT  the CUDA 12.8 headers (default %CUDA_PATH%, set by NVIDIAs installer)
 setlocal
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"

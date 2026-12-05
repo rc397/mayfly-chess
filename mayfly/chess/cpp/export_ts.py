@@ -1,17 +1,3 @@
-"""MayFly as TorchScript for the C++ NetBackend, plus the Python reference the C++ is checked against.
-
-The traced module is ChessNet.forward returning (policy, qvalue) only, which is all the v5 search reads
-(value_from_q, policy_head cls, q_head cls, mlh off). There are two flavours.
-
-  cpu   fp32, traced with grad on so nn.TransformerEncoderLayer takes its ordinary (slow) path. Used to
-        check the export and the C++ code path without a card.
-  cuda  what _replay_autocast_fast runs (chess/mcts.py). Every nn.Linear weight and bias and every
-        MultiheadAttention in_proj weight and bias is replaced by its .to(bfloat16) copy (_bf16_copies)
-        and traced under torch.autocast("cuda", bfloat16, cache_enabled=False) with grad off, so the
-        trace records exactly the casts and kernels the Python graph runs. Run it without autocast.
-
-Usage: python export_ts.py cpu|cuda OUT.ts [CKPT]     (CHESS_DIR = folder with chess_net.py)
-"""
 import os
 import struct
 import sys
@@ -21,7 +7,7 @@ import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.environ.get("CHESS_DIR") or os.path.dirname(HERE))   # chess/, where chess_net.py is
+sys.path.insert(0, os.environ.get("CHESS_DIR") or os.path.dirname(HERE))
 import paths  # noqa: E402
 CKPT = os.environ.get("CKPT", os.path.join(paths.VERSIONS, "mayfly_v5.pt"))
 N_MOVES = 4162
@@ -38,7 +24,6 @@ def load_v5(path=CKPT, device="cpu"):
 
 
 def bf16_copies(model):
-    """mcts._bf16_copies in effect, the weights autocast casts for a matmul, each .to(bfloat16)."""
     out = {}
     for mname, mod in model.named_modules():
         names = (("weight", "bias") if isinstance(mod, nn.Linear) else
@@ -51,7 +36,6 @@ def bf16_copies(model):
 
 
 def put_bf16(model):
-    """The bf16 copies put in the module (as functional_call puts them for the duration of a call)."""
     w = bf16_copies(model)
     for full, t in w.items():
         mname, pn = full.rsplit(".", 1) if "." in full else ("", full)
@@ -71,7 +55,6 @@ class Export(nn.Module):
 
 
 def encode(fens):
-    """What _prepare builds for these positions, ids, cast, hm, ep and the legal moves' policy rows I."""
     import chess
     from encode import board_to_ids, clock_and_ep
     from moves import move_to_idx
@@ -99,7 +82,6 @@ def test_fens(path=None):
 
 
 def make_batches(fens, sizes):
-    """Consecutive slices of the positions, one batch per size, each with I/M padded to its widest row."""
     batches, k = [], 0
     for B in sizes:
         sel = [fens[(k + j) % len(fens)] for j in range(B)]
@@ -117,8 +99,6 @@ def make_batches(fens, sizes):
 
 
 def write_batches(path, batches):
-    """The C++ test driver's input. int32 n, then per batch int32 B and wide, ids i64, cast f32, hm i64,
-    ep i64, I i64, M u8 and widths i32."""
     with open(path, "wb") as f:
         f.write(struct.pack("<i", len(batches)))
         for b in batches:
@@ -130,7 +110,6 @@ def write_batches(path, batches):
 
 
 def read_results(path, batches):
-    """The C++ driver's output, per batch policy f32 (B, 4162), val f32 (B) and qv f32 (B, wide)."""
     raw = open(path, "rb").read()
     out, o = [], 0
     for b in batches:
@@ -145,7 +124,6 @@ def read_results(path, batches):
 
 
 def post(pol, qval, b, device):
-    """_dispatch and _collect after the forward, with value_from_q and castle_prior king (Ip is I)."""
     It = torch.from_numpy(b["I"]).to(device)
     Mt = torch.from_numpy(b["M"]).to(device)
     q = torch.sigmoid(qval.float())
@@ -163,7 +141,6 @@ def inputs(b, device):
 
 
 def compare(ref, got, widths=None):
-    """Largest absolute differences and how many values are bit-identical, per output."""
     s = {}
     for k in ("policy", "val", "qv"):
         a = np.concatenate([r[k].ravel() for r in ref])

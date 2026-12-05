@@ -1,24 +1,6 @@
-/* MayFly's node creation in C (timing_fixes, v5). python-chess's legal move generation, ported line by
-   line so the same moves come back in the same order, read straight off the transposition key every Node
-   already holds. Checked against python-chess on 725,055 positions with 0 mismatches in moves, order,
-   index rows, flags or forcing mask.
-
-   Derived from python-chess 1.11 (Niklas Fiekas and contributors, GPL-3.0-or-later), namely
-   generate_legal_moves, _slider_blockers, _is_safe, _ep_skewered, generate_castling_moves,
-   is_insufficient_material and gives_check. This file is therefore GPL-3.0-or-later.
-
-       key = (pawns, knights, bishops, rooks, queens, kings, white, black, turn, clean_castling, legal_ep)
-   legal(key)   -> (moves, idx, flags): a list of INTERNED chess.Move objects in python-chess's order, an
-                   int64 ndarray of moves.move_to_idx(m, turn == BLACK), and flags (bit 0 in check, bit 1
-                   is_insufficient_material)
-   forcing(key) -> bytes, one 0/1 per legal move: board.is_capture(m) or board.gives_check(m)
-   encode(keys, hms) -> (ids, cast, hm, ep), what encode.encode_keys returns
-   count(key)   -> the number of legal moves (benchmarks)
-   A position whose pseudo-legal moves would overflow the buffer raises OverflowError, and mcts.py falls
-   back to python-chess for that node.
-   Using the key's legal en passant square in place of the board's raw ep_square gives the same legal
-   moves, because a raw square with no legal capture only ever yields pseudo-legal captures that _is_safe
-   drops. */
+/* Derived from python-chess 1.11 (Niklas Fiekas and contributors, GPL-3.0-or-later), namely
+ * generate_legal_moves, _slider_blockers, _is_safe, _ep_skewered, generate_castling_moves,
+ * is_insufficient_material and gives_check. This file is therefore GPL-3.0-or-later. */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
@@ -48,8 +30,8 @@ typedef uint64_t u64;
 
 static u64 KNIGHT[64], KING[64], PAWN[2][64], RAYS[64][64];
 static u64 RANKE[64], FILEE[64], DIAGE[64];        /* empty-board attack sets, = BB_*_ATTACKS[sq][0] */
-static PyObject *MOVETAB = NULL;                   /* list of 6*4096 interned Moves: promo*4096 + f*64 + t */
-static int64_t IDXTAB[2][6 * 4096];                /* [flip][promo*4096 + f*64 + t] -> move_to_idx */
+static PyObject *MOVETAB = NULL;                   /* list of 6*4096 interned Moves, promo*4096 + f*64 + t */
+static int64_t IDXTAB[2][6 * 4096];                /* [flip][promo*4096 + f*64 + t] to move_to_idx */
 static int READY = 0;
 
 static u64 slide(int sq, u64 occ, const int *d, int nd)
@@ -81,7 +63,7 @@ static __inline u64 between(int a, int b)
 
 typedef struct {
     u64 P, N, Bi, R, Q, K, co[2], occ, castle;
-    int us, ep;                        /* us: 1 white, 0 black; ep: -1 none */
+    int us, ep;                        /* us is 1 white, 0 black. ep is -1 for none */
     int n;
     int overflow;
     int code[CAP];
@@ -114,7 +96,7 @@ static __inline u64 attacks_mask(const S *s, int sq)
 
 static void pseudo_ep(S *s, u64 from_mask, u64 to_mask)
 {
-    if (s->ep <= 0 || !(BB(s->ep) & to_mask)) return;     /* python: `if not self.ep_square` (0 is falsy) */
+    if (s->ep <= 0 || !(BB(s->ep) & to_mask)) return;     /* python says if not self.ep_square, and 0 is falsy */
     if (BB(s->ep) & s->occ) return;
     u64 cap = s->P & s->co[s->us] & from_mask & PAWN[!s->us][s->ep] & RANK(s->us ? 4 : 3);
     while (cap) { int c = msb64(cap); emit(s, c, s->ep, 0); cap ^= BB(c); }
@@ -129,7 +111,7 @@ static int attacked_for_king(const S *s, u64 path, u64 occ)
 static void castling(S *s, u64 from_mask, u64 to_mask)
 {
     u64 back = s->us ? RANK_1 : RANK_8;
-    u64 king = s->co[s->us] & s->K & back & from_mask;   /* ~promoted: a king is never promoted */
+    u64 king = s->co[s->us] & s->K & back & from_mask;   /* ~promoted, a king is never promoted */
     king &= (~king + 1);
     if (!king) return;
     u64 bc = FILE_C & back, bd = FILE_D & back, bf = FILE_F & back, bg = FILE_G & back;
@@ -252,7 +234,7 @@ static int is_safe(const S *s, int king, u64 blockers, int code)
 {
     int f = (code >> 6) & 63, t = code & 63;
     if (f == king) {
-        /* is_castling: a king move two files wide or onto our own rook */
+        /* a king move two files wide or onto our own rook */
         int diff = (f & 7) - (t & 7);
         if (diff > 1 || diff < -1 || (s->R & s->co[s->us] & BB(t))) return 1;
         return attackers(s, !s->us, t, s->occ) == 0;
@@ -345,9 +327,8 @@ static PyObject *legal(PyObject *self, PyObject *key)
     return Py_BuildValue("(NNi)", lst, arr, flags);
 }
 
-/* forcing(key) -> bytes, one 0/1 per legal move in legal()'s order, set for board.is_capture(m) or
-   board.gives_check(m), which is what _pick and _pick_fast build node.FM from. gives_check is push + is_check, so the move is made on the
-   bitboards (castling's rook, en passant's pawn, the promotion) and the other king's attackers are read. */
+/* gives_check is push + is_check, so the move is made on
+ * the bitboards and the other kings attackers are read */
 static int gives_check(const S *s, int code)
 {
     int f = (code >> 6) & 63, t = code & 63, promo = code >> 12, us = s->us;
@@ -361,8 +342,8 @@ static int gives_check(const S *s, int code)
     co[us] &= ~fb;
     if (castle) {
         int back = us ? 0 : 56, aside = (t & 7) < (f & 7);
-        /* python-chess moves king e1->g1 (or onto the rook square in 960 notation); either way the king lands
-           on g/c and the rook on f/d of the back rank */
+        /* python-chess moves the king e1 to g1 (or onto the rook square in 960
+         * notation). either way the king lands on g/c and the rook on f/d */
         int rook_from = aside ? back + 0 : back + 7;
         if (R & co[us] & tb) rook_from = t;
         R &= ~BB(rook_from); co[us] &= ~BB(rook_from);
@@ -372,7 +353,7 @@ static int gives_check(const S *s, int code)
         for (int i = 0; i < 6; i++) *pcs[i] &= ~tb;     /* the captured piece, if any */
         co[!us] &= ~tb;
         if (ep) { int cap = t + (us ? -8 : 8); P &= ~BB(cap); co[!us] &= ~BB(cap); }
-        int put = promo ? promo - 1 : moved;            /* piece types 2..5 -> index 1..4 */
+        int put = promo ? promo - 1 : moved;            /* piece types 2..5 to index 1..4 */
         *pcs[put] |= tb; co[us] |= tb;
     }
     u64 theirK = K & co[!us];
@@ -401,8 +382,6 @@ static PyObject *forcing(PyObject *self, PyObject *key)
     return PyBytes_FromStringAndSize(buf, s.n);
 }
 
-/* encode(keys, hms) -> (ids (B,64) int64, cast (B,4) float32, hm (B,) int64, ep (B,) int64), what
-   encode.encode_keys returns (board_to_ids + clock_and_ep of every board), written straight into the arrays */
 static PyObject *encode(PyObject *self, PyObject *args)
 {
     PyObject *keys, *hms;
@@ -475,7 +454,6 @@ static int fill_u64(PyObject *seq, u64 *dst, Py_ssize_t n)
     return 0;
 }
 
-/* init(movetab, idx_white, idx_black, knight, king, pawn_black, pawn_white, rays_flat) */
 static PyObject *init(PyObject *self, PyObject *args)
 {
     PyObject *mt, *iw, *ib, *kn, *kg, *p0, *p1, *ry;

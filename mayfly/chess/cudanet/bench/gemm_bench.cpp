@@ -1,19 +1,5 @@
-// kernels_gemm.cu (mmgemm.h) against cuBLASLt (gemm.h) on the trunk's four products.
-//
-//   gemm_bench.exe [--src DIR] [--acc 1] [--B 48[,32,...]] [--reps 30] [--shapes qkv,out,ff1,ff2] [--cfg SUBSTR]
-//                  [--compile SM]
-//
-// For each batch size B (rows M = 65 B) and shape it makes random X (N(0,1)), four copies of W (N(0, 1/K), rotated while
-// timing so W comes from DRAM as it does layer after layer), bias N(0, 0.02), and for out and ff2 a residual stream
-// N(0,1). The reference is cuBLASLt with fp32 accumulation (F16_BIAS, then GELU on the host for ff1,
-// F32_BIAS_RESIDUAL for out and ff2). For cuBLASLt's fp16 accumulated product (F16_BIAS_ACC16, the
-// MAYFLY_CUDANET_ACC16=2 path), its fp32 one, and each kernels_gemm configuration it prints ms, TFLOPS, and the largest and
-// mean absolute difference from the reference. Also the trunk kernels the fused epilogues remove (gelu_f16, and the
-// residual add inside add_layernorm_f32_f16 over plain layernorm_f32_f16).
-// --acc picks which accumulation's candidates to compile and run (kernels_gemm.cu MM_BENCH_ACC: 0, 1 or 2).
-// --compile SM only compiles kernels_gemm.cu for sm_SM with NVRTC (no device needed, --acc -1 for the backend's own
-// list) and reports the cubin size. For SM 86 it also writes the cubin into KernelModule's cache, so a timed run
-// on the card does not spend card time compiling.
+// gemm_bench.exe [--src DIR] [--acc 1] [--B 48[,32,...]] [--reps
+// 30] [--shapes qkv,out,ff1,ff2] [--cfg SUBSTR] [--compile SM]
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -60,8 +46,8 @@ std::vector<int> ints(const std::string& s)
     return v;
 }
 
-// a copy ordered after everything already queued on any stream (the bench's stream is non-blocking, so a plain
-// cudaMemcpy on the legacy stream would not wait for its kernels)
+// ordered after everything queued on any stream. the bench stream is
+// non-blocking so a plain cudaMemcpy would not wait for its kernels
 void copy(void* dst, const void* src, size_t bytes, cudaMemcpyKind kind)
 {
     RT(cudaDeviceSynchronize());
@@ -69,7 +55,6 @@ void copy(void* dst, const void* src, size_t bytes, cudaMemcpyKind kind)
     RT(cudaDeviceSynchronize());
 }
 
-// name contains one of the comma separated parts of filter
 bool matches(const std::string& name, const std::string& filter)
 {
     size_t i = 0;
@@ -162,9 +147,6 @@ double time_ms(cudaStream_t s, int reps, F fn)
     return t / reps;
 }
 
-// NVRTC only, no device. Compiles kernels_gemm.cu (acc < 0 for the backend's own list, else MM_BENCH_ACC acc) for
-// sm_<sm>. With cache, the cubin goes where KernelModule looks for it (the same options and key as nvrtc_loader.cpp),
-// so the timed run on the card loads it instead of compiling.
 int compile_only(const std::string& src_dir, int acc, int sm, bool cache)
 {
     std::string src = read_text_file(src_dir + "\\kernels_gemm.cu");
@@ -180,7 +162,7 @@ int compile_only(const std::string& src_dir, int acc, int sm, bool cache)
     check_nvrtc(c.nvrtcCreateProgram(&prog, src.c_str(), "kernels_gemm", 0, nullptr, nullptr), "create");
     std::vector<const char*> argv;
     for (const std::string& o : opts) argv.push_back(o.c_str());
-    const char* verbose = std::getenv("MM_PTXAS_V");   // set: ptxas prints registers and spills (no cache then)
+    const char* verbose = std::getenv("MM_PTXAS_V");   // when set ptxas prints registers and spills, no cache then
     if (verbose) {
         argv.push_back("--ptxas-options=-v");
         cache = false;
@@ -230,7 +212,6 @@ int compile_only(const std::string& src_dir, int acc, int sm, bool cache)
 
 int main(int argc, char** argv)
 {
-    // --src defaults to chess\cudanet relative to the working directory (the repository root)
     std::string src = "chess\\cudanet", shapes = "qkv,out,ff1,ff2", filter;
     std::vector<int> Bs = {48};
     int reps = 30, acc = 1, rounds = 5;
@@ -287,11 +268,10 @@ int main(int argc, char** argv)
                 copy(bias, hb.data(), N * sizeof(float), cudaMemcpyHostToDevice);
                 copy(x0, hx0.data(), mn * sizeof(float), cudaMemcpyHostToDevice);
                 const bool res = sh.epi == MmEpi::BiasResidual;
-                // a fresh cuBLASLt wrapper per shape, because Gemm caches the half copy of a bias by its pointer and a new
-                // bias buffer can reuse a freed one's address
+                // fresh wrapper per shape. Gemm caches the half copy of a bias
+                // by pointer and a new bias buffer can reuse a freed address
                 Gemm lt(s);
 
-                // the reference: fp32 accumulation on cuBLASLt, with W copy 0
                 std::vector<float> ref, prod, raw;   // prod is the product alone, raw is before GELU
                 if (res) {
                     copy(Yf, x0, mn * sizeof(float), cudaMemcpyDeviceToDevice);
@@ -311,8 +291,6 @@ int main(int argc, char** argv)
                             N, K, gflop, rounds, reps);
                 std::printf("  %-26s %8s %8s %10s %10s\n", "kernel", "ms", "TFLOPS", "max err", "mean err");
 
-                // the contenders, cuBLASLt fp16 accumulation (the product alone into half, as ACC16=2 runs it),
-                // cuBLASLt fp32 accumulation, then each kernels_gemm candidate. Errors first, then timing rounds.
                 struct Row {
                     std::string name;
                     std::function<void(int)> fn;
@@ -345,7 +323,6 @@ int main(int argc, char** argv)
                     if (!filter.empty() && !matches(name, filter)) continue;
                     if (!cfg.fits(N, K)) continue;
                     if (sh.epi == MmEpi::BiasGelu && !raw_done) {
-                        // the product without GELU once, against the reference before GELU
                         mm.run(cfg, X, Wc[0], bias, Yh, Yf, M, N, K, MmEpi::Bias);
                         const Err e = diff(down_half(Yh, mn), raw);
                         std::printf("  %-26s %8s %8s %10.3g %10.3g\n", (name + " no gelu").c_str(), "", "", e.max,
@@ -371,7 +348,6 @@ int main(int argc, char** argv)
                     else
                         std::printf("  %-26s %8.4f %8.2f\n", r.name.c_str(), r.best, gflop / r.best);
                 }
-                // what the fused epilogues remove
                 if (sh.epi == MmEpi::BiasGelu) {
                     const int n = M * N;
                     LaunchCfg c;

@@ -1,29 +1,3 @@
-"""The hand-tuned CUDA backend checked against ChessNet, and timed against the other paths the search can run.
-Needs a CUDA card. Nothing here runs at import.
-
-  python test_cudanet.py numerics|speed|all --cnw X.cnw --ckpt Y.pt [--n 512] [--json out.json]
-
-numerics  N positions (fixed ones from real play, en passant and castling cases, one legal move, 218 legal moves,
-          clocks past 100, then random playouts), in batches of mixed sizes, I and M padded to each batch's widest
-          row as _prepare pads them. The reference is ChessNet in float32 on the CPU (export_ts.load_v5 on the
-          checkpoint the .cnw was made from) through _collect's arithmetic (export_ts.post, as cpp/netbackend.h).
-          Reports the largest and mean absolute differences of pol, the prior (softmax of pol), val and qv at the
-          legal moves, and how often the top move and the top 3 agree. With a CUDA torch, the bf16 autocast path
-          the Python search plays (MCTS one_copy and the autocast graph, through mcts_cpp._evaluate) and the
-          LibTorch trace (<ckpt>.cuda.ts) are measured against the same reference, for scale.
-speed     evaluations a second at B = 1, 8, 16, 32, 48 for the CUDA backend, the Python one_copy graph path, the
-          LibTorch trace (a CUDA graph per batch size, as cpp/torchnet.cpp runs it) and, when mayfly_cppsearch
-          imports, the whole C++ search on that trace (tree and net, so not the same thing). Each after warm-up,
-          over many repetitions, printed as a table.
-all       both.
-profile   where a pass's time goes, step by step (embed, the layer norms, each product, attention, gelu, the
-          heads), at each of --sizes, the mean of --reps passes, and the whole pass as a CUDA graph with the
-          evaluations a second it gives.
---json    the results as JSON.
---sizes and --mixed above 48 need env MAYFLY_CUDANET_MAX_BATCH at least as big (cudanet's buffers are sized by it).
-
-Exit status 1 when a numerics pass line fails (TOL and the TOP* lines below).
-"""
 import argparse
 import json
 import os
@@ -32,7 +6,6 @@ import random
 import sys
 import time
 
-# the autocast graph is the path v5 and v6 play (mcts.AUTOCAST_GRAPH_OK is read when mcts is imported)
 os.environ.setdefault("AUTOCAST_GRAPH", "1")
 
 import chess  # noqa: E402
@@ -51,20 +24,17 @@ from cudanet_py import CudaNet  # noqa: E402
 SIZES = (1, 8, 16, 32, 48)
 MIXED = (48, 1, 16, 8, 33, 48, 3, 32, 47, 24)    # numerics batch sizes, cycled (--mixed)
 
-# Pass lines for FP16 products with FP32 accumulation (cudanet_spec.h) against the float32 reference. FP16 keeps
-# 11 significant bits where the bf16 the Python search plays keeps 8, so the backend should sit well inside the
-# bf16 path's own distance from float32. When that path is measured too, the backend must also be no worse than it
-# on every max and mean below.
+# fp16 keeps 11 significant bits where the bf16 the python search plays keeps 8,
+# so the backend should sit well inside the bf16 paths own distance from float32
 TOL = {"pol": {"max": 0.10, "mean": 0.010},      # raw policy logits
-       "prior": {"max": 0.010, "mean": 2e-4},     # softmax of each row's legal logits (temperature 1)
+       "prior": {"max": 0.010, "mean": 2e-4},     # softmax of each rows legal logits
        "val": {"max": 0.010, "mean": 0.002},      # value, in [-1, 1]
        "qv": {"max": 0.020, "mean": 0.002}}       # per move q, in [-1, 1]
-TIE_GAP = 0.20      # logits, a best move ahead of the second by less than this is a near tie and either order is fine
+TIE_GAP = 0.20      # a best move ahead of the second by less than this is a near tie, either order is fine
 TOP1_MIN = 0.99     # rows whose best move is the reference's
 TOP1_CLEAR_MIN = 1.0  # the same over rows without a near tie
 TOP3_MIN = 0.97     # rows whose top 3 (as a set) is the reference's
 
-# from real play (MayFly's Lichess games and the usual openings) and hand-picked special cases
 FIXED = [
     chess.STARTING_FEN,
     "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
@@ -85,7 +55,7 @@ FIXED = [
     "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
     "r3k2r/8/8/8/8/8/8/R3K2R w Kq - 7 30",
     "r3k2r/pppq1ppp/2npbn2/2b1p3/2B1P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 6 8",
-    # en passant whose capture is illegal (the pawn is pinned), so the encoder must leave ep at 0
+    # en passant whose capture is illegal (the pawn is pinned), the encoder must leave ep at 0
     "8/8/8/K2pP2r/8/8/8/7k w - d6 0 1",
     # one legal move
     "k7/8/8/8/8/8/1q6/K7 w - - 0 1",
@@ -123,7 +93,6 @@ def _ok(b):
 
 
 def positions(n, seed=0):
-    """N FENs from the fixed list, the played lines, a few one-move positions and random playouts."""
     out = [f for f in FIXED if _ok(chess.Board(f))]
     for line in LINES:
         b = chess.Board()
@@ -156,7 +125,6 @@ def positions(n, seed=0):
 
 
 def batch_sizes(n, mixed=MIXED):
-    """mixed (MIXED by default), cycled, summing to n (the last one cut)."""
     out, k = [], 0
     while sum(out) < n:
         out.append(min(mixed[k % len(mixed)], n - sum(out)))
@@ -165,7 +133,6 @@ def batch_sizes(n, mixed=MIXED):
 
 
 def cut(policy, b):
-    """A (B, 4162) policy cut to each row's legal moves, (B, wide), 0 on padding (what the backend returns)."""
     B, wide = b["I"].shape
     P = np.zeros((B, wide), np.float32)
     for i, k in enumerate(b["widths"]):
@@ -173,13 +140,11 @@ def cut(policy, b):
     return P
 
 
-# -------------------------------------------------------------------- the paths
 def reference(model, batches):
-    """ChessNet float32 on the CPU, then _collect's arithmetic (export_ts.post)."""
     mha = getattr(torch.backends, "mha", None)
     fast = mha.get_fastpath_enabled() if mha is not None and hasattr(mha, "get_fastpath_enabled") else None
     if fast is not None:
-        mha.set_fastpath_enabled(False)      # the ordinary encoder path, as the CPU trace takes
+        mha.set_fastpath_enabled(False)
     exp = export_ts.Export(model.float()).eval()
     out = []
     try:
@@ -199,7 +164,6 @@ def run_cuda(net, b):
 
 
 def make_tree(ckpt):
-    """The Python path, an MCTS on the card with v6's defaults (one_copy, the autocast graph)."""
     import mcts
     model = export_ts.load_v5(ckpt, "cuda")
     tree = mcts.MCTS(model, device="cuda", batch=48)
@@ -207,7 +171,6 @@ def make_tree(ckpt):
 
 
 def run_tree(tree, b):
-    """The network through the tree's own _prepare blob, _dispatch and _collect (mcts_cpp._evaluate)."""
     import mcts_cpp
     B, wide = b["I"].shape
     P, V, Q = mcts_cpp._evaluate(tree, B, wide, b["ids"].tobytes(), b["cast"].tobytes(), b["hm"].tobytes(),
@@ -218,12 +181,8 @@ def run_tree(tree, b):
 
 
 class TraceRunner:
-    """The LibTorch trace (export_ts "cuda") as cpp/torchnet.cpp runs it, the forward pass as a CUDA graph per batch
-    size, then _collect's post-processing as torch ops on the batch's own I and M."""
-
     def __init__(self, ts_path):
-        # no map location (cpp/net_backend2.cpp). The trace keeps MultiheadAttention's shape arithmetic on 0-dim CPU
-        # constants, and mapping them to the card makes every int() a device sync, which breaks the capture.
+        # no map location, see cpp/net_backend2.cpp
         self.m = torch.jit.load(ts_path)
         self.m.to("cuda")
         self.m.eval()
@@ -279,14 +238,12 @@ def find_ts(args):
     return None
 
 
-# -------------------------------------------------------------------- numerics
 def _softmax(x):
     e = np.exp(x - x.max())
     return e / e.sum()
 
 
 def metrics(ref, got, batches):
-    """Differences at the legal moves only, and how often the best move and the top 3 agree."""
     d = {"pol": [], "prior": [], "val": [], "qv": []}
     rows = top1 = clear = clear_ok = top3 = 0
     nonfinite = pad_nonzero = 0
@@ -321,7 +278,6 @@ def metrics(ref, got, batches):
 
 
 def verdict(m, bf=None):
-    """The pass lines this result fails, as plain sentences (empty when it passes)."""
     bad = []
     if m["nonfinite"]:
         bad.append(f"{m['nonfinite']} values are NaN or infinite")
@@ -415,9 +371,7 @@ def numerics(args, fens):
     return res
 
 
-# -------------------------------------------------------------------- speed
 def timed(fn, batches, warmup, reps):
-    """Seconds a call, after warm-up, cycling through the batches."""
     for i in range(warmup):
         fn(batches[i % len(batches)])
     t0 = time.perf_counter()
@@ -427,7 +381,6 @@ def timed(fn, batches, warmup, reps):
 
 
 def cpp_search_speed(args, ts, sizes, fens):
-    """The whole C++ search (mayfly_cppsearch on the trace) in evaluations a second, tree time included."""
     import mcts
     import mcts_cpp
     if mcts_cpp.mayfly_cppsearch is None:
@@ -452,7 +405,7 @@ def cpp_search_speed(args, ts, sizes, fens):
             s = t.stats()
             return s["evals"], s["batches"]
 
-        search(starts[0])                   # warm-up, so graphs are captured and kernels loaded
+        search(starts[0])
         evals = batches = 0
         t0 = time.perf_counter()
         for fen in starts:
@@ -537,9 +490,7 @@ def speed(args, fens):
     return res
 
 
-# -------------------------------------------------------------------- profile
 def profile(args):
-    """Where a pass's time goes, step by step, at each batch size (CudaNet.profile)."""
     sizes = [int(x) for x in args.sizes.split(",")]
     net = CudaNet(args.cnw, args.device, args.dll)
     rows = {B: net.profile(B, args.reps) for B in sizes}
@@ -558,7 +509,6 @@ def profile(args):
             "env": {k: os.environ.get(k) for k in ("MAYFLY_CUDANET_MAX_BATCH", "MAYFLY_CUDANET_ACC16")}}
 
 
-# -------------------------------------------------------------------- main
 def main(argv=None):
     ap = argparse.ArgumentParser(description="cudanet against ChessNet, numerics and speed")
     ap.add_argument("mode", choices=("numerics", "speed", "all", "profile"))

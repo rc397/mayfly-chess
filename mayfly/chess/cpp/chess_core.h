@@ -1,9 +1,6 @@
-// Positions, python-chess's legal move order, the transposition key and the network encoding.
-//
-// The move generator is native/movegen.c (python-chess 1.11's generate_legal_moves ported line by line,
-// checked there on 725,055 positions) without its Python glue. Like movegen.c it is derived from python-chess,
-// so this file and chess_core.cpp are GPL-3.0-or-later. push() follows python-chess's Board.push for standard
-// chess (castling rights, en passant square, halfmove clock).
+// the move generator is native/movegen.c without its python glue.
+// Like movegen.c it is derived from python-chess, so
+// this file and chess_core.cpp are GPL-3.0-or-later.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -13,8 +10,7 @@ namespace mayfly {
 
 typedef uint64_t u64;
 
-// python-chess's Board._transposition_key(), the tuple
-// (pawns, knights, bishops, rooks, queens, kings, white, black, turn, clean_castling_rights, legal ep or None)
+// python-chess Board._transposition_key()
 struct Key {
     u64 P, N, B, R, Q, K, W, Bk, castle;
     int turn;   // 1 white, 0 black
@@ -33,30 +29,27 @@ struct KeyHash {
     }
 };
 
-// A python-chess Board without its move stack.
 struct Pos {
     u64 P = 0, N = 0, B = 0, R = 0, Q = 0, K = 0;
     u64 co[2] = {0, 0};   // co[1] white, co[0] black
     int turn = 1;         // 1 white, 0 black
     u64 castling = 0;     // raw castling_rights (rook squares)
     int ep = -1;          // raw ep_square, -1 for None
-    int hm = 0;           // halfmove clock
+    int hm = 0;
     int fullmove = 1;
 };
 
-// A move is coded as in movegen, promotion * 4096 + from * 64 + to (promotion 0, or 2..5 = N B R Q).
-// Castling is the king's two-square move, as in python-chess's standard UCI.
+// move code is promotion * 4096 + from * 64 + to, promotion 0
+// or 2..5 for N B R Q. castling is the kings two square move
 void init_tables();                                   // once, before anything else
 bool parse_fen(const std::string& fen, Pos& out);     // false on a malformed FEN
 u64 clean_castling(const Pos& p);
-Key make_key(const Pos& p);                           // the transposition key (legal ep only)
-void push(Pos& p, int code);                          // python-chess Board.push
-// Legal moves in python-chess's order, read off the key. Flags bit 0 is in check, bit 1 insufficient material.
-// Returns false on an overflow, where Python falls back to python-chess (never seen in practice).
+Key make_key(const Pos& p);
+void push(Pos& p, int code);
+// flags bit 0 is in check, bit 1 insufficient material.
+// false on overflow, python then uses python-chess
 bool legal_moves(const Key& k, std::vector<int>& codes, std::vector<int64_t>& idx, int& flags);
-// One 0/1 per legal move, set when board.is_capture(m) or board.gives_check(m)
 bool forcing_mask(const Key& k, std::vector<uint8_t>& out);
-// mayfly_movegen.encode for one position, filling ids[64], cast[4], hm (capped at 100) and ep
 void encode(const Key& k, int halfmove, int64_t* ids, float* cast, int64_t* hm, int64_t* ep);
 int64_t move_to_idx(int code, bool flip);
 std::string uci(int code);

@@ -1,13 +1,9 @@
 #!/bin/sh
-# Build mayfly_pick, mayfly_movegen and mayfly_walk on Linux and put the .so files beside chess/*.py.
-#
-#   sh chess/native/build_linux.sh                         python3 on the PATH (an active venv's)
+# builds mayfly_pick, mayfly_movegen and mayfly_walk and puts the .so files beside chess/*.py
+#   sh chess/native/build_linux.sh
 #   PYTHON=~/venv/bin/python sh chess/native/build_linux.sh
-#
-# The files are built for that Python only: its version is in their names (cpython-312, ...), and
-# any other CPython ignores them. Flags come from setup.py: gcc -O2 -ffp-contract=off -fno-fast-math,
-# no -march, so they run on any x86-64 machine. Needs gcc, the Python headers (python3-dev) and
-# numpy and setuptools in that Python. mcts.py checks the modules when it loads them.
+# built for that python only, its version is in the file names
+# needs gcc, the python headers (python3-dev), numpy and setuptools
 set -eu
 
 PY="${PYTHON:-python3}"
