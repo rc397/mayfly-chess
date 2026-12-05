@@ -104,6 +104,7 @@ _LOG_LOCK = threading.Lock()
 
 
 def log(line):
+    """every line in and out when LOG is set, a GUI complaint cant be reproduced without it"""
     if not LOG:
         return
     text = f"{time.strftime('%H:%M:%S')} {line}\n"
@@ -638,6 +639,7 @@ class Engine:
         self.searching.start()
 
     def _depth(self, mv, info):
+        """depth is the length of the line the tree expects, in plies"""
         root = getattr(self.tree, "root", None)
         if not info.get("visits") or root is None or not root.expanded:
             return 1

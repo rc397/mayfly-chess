@@ -22,6 +22,7 @@ class AttnHead(nn.Module):
                              persistent=False)
 
     def forward(self, s):
+        """s is (B, 64, d), the square tokens after their own LayerNorm."""
         q, k = self.q(s), self.k(s)
         ft = torch.matmul(q, k.transpose(1, 2)) * self.scale              # (B, from, to)
         under = ft[:, self.pf, self.pt] + self.promo(k)[:, self.pt, self.pp]
@@ -129,6 +130,7 @@ class ChessNet(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
     def forward(self, ids, cast, hm=None, ep=None, split=None):
+        """hm is the halfmove clock bucket, 0 to 100 or 101 for unknown"""
         B = ids.shape[0]
         x = self.piece(ids) + self.pos(self.posidx)[None]              # (B,64,d)
         if ep is not None:

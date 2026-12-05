@@ -23,6 +23,7 @@ SUDDEN_FLOOR = float(E("TM_SUDDEN_FLOOR", 40.0))
 
 
 def sudden(inc, overhead=None):
+    """true when the increment doesnt pay for a moves overhead, so the clock only drains"""
     return INC_SHARE * float(inc or 0.0) < (OVERHEAD if overhead is None else float(overhead))
 
 

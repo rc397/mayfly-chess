@@ -3,6 +3,7 @@ import chess
 PIECE_ORD = {chess.PAWN: 1, chess.KNIGHT: 2, chess.BISHOP: 3, chess.ROOK: 4, chess.QUEEN: 5, chess.KING: 6}
 
 def board_to_ids(board):
+    """64 piece ids from the side to moves view, 0 empty, 1-6 mine, 7-12 theirs, plus castling[4]"""
     flip = (board.turn == chess.BLACK)
     ids = [0] * 64
     for sq, pc in board.piece_map().items():
@@ -14,6 +15,7 @@ def board_to_ids(board):
     return ids, [float(c) for c in cast], flip
 
 def clock_and_ep(board, flip):
+    """ep only when a capture is legal now, like a FEN prints it"""
     hm = min(int(board.halfmove_clock), 100)
     if not board.has_legal_en_passant():
         return hm, 0

@@ -1128,6 +1128,7 @@ class MCTS:
         return self._pick(node, parent_q, is_root)[0]
 
     def _pick(self, node, parent_q, is_root=False, ply1=False):
+        """returns (edge, the q that selection read for it)"""
         self._forced_pick = False
         if (ply1 and self.forcing > 0 and node.sum_n >= self.forcing_after and node.moves
                 and (self._force is None or id(node) not in self._force)):
@@ -1344,6 +1345,7 @@ class MCTS:
         return chr(10).join(out)
 
     def _descend(self, root):
+        """one walk to a leaf with a virtual visit. returns (path, parent, action) or None"""
         wk = self._wk
         if wk is not None and self._force is None and self._root_allowed is None:
             return wk.descend(root, self._wk_params, self.stats, self._collided if self.collide else None,
@@ -1429,6 +1431,7 @@ class MCTS:
         return keys
 
     def _repeats(self, key, path):
+        """has this exact position already occurred, in the game or higher up this line"""
         if key in self.history:
             return True
         for step in path:
@@ -1469,6 +1472,9 @@ class MCTS:
         return self
 
     def _warm(self):
+        """import everything a search needs here, on the thread
+        that builds the tree, never inside a search thread
+        """
         if getattr(self, "lcb", False):
             _t_quantile(1e-5, np.array([2.0], np.float64))
         if getattr(self, "timing_fixes", False):
@@ -1539,6 +1545,7 @@ class MCTS:
         return v + self.qweight * (tv - v)
 
     def _backup(self, path, leaf_value, m=None):
+        """undo the virtual loss and apply the real value, sign flips at every ply"""
         if (self._wkb is not None and type(leaf_value) is float and type(path) is list
                 and (m is None or not self.mlh)):
             self._wkb.backup(path, leaf_value)
@@ -2395,6 +2402,7 @@ class MCTS:
         return alt if q(chosen) < q(alt) else best
 
     def tree_nodes(self, root=None):
+        """an upper bound on the nodes below root"""
         r = self.root if root is None else root
         if r is None:
             return 0
