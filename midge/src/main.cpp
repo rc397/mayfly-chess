@@ -1,4 +1,3 @@
-// main.cpp: Midge's UCI front end, plus perft, bench, eval and veto commands. Written from scratch, 17 Nov 2026.
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +11,7 @@
 #include "nnue.h"
 #include "search.h"
 
-// the version shown in "id name": the release build sets it, any other build says dev
+// release build sets the version, anything else says dev
 #ifndef MIDGE_VERSION
 #define MIDGE_VERSION "dev"
 #endif
@@ -20,9 +19,9 @@ static Position pos;
 static Search S;
 static std::thread worker;
 static int nthreads = 1;
-static std::vector<Search *> helpers;   // threads 2 and up: same table, own board and histories
-// The helper threads are started once, by the Threads option, and sleep between searches. Each builds its own
-// Search, so the memory of many threads is set up side by side and not one after another.
+static std::vector<Search *> helpers;   // threads 2 and up. same table, own board and histories
+// helpers start once and sleep between searches. each builds its own Search so the memory gets set
+// up side by side
 static std::vector<std::thread> pool;
 static std::mutex pool_m;
 static std::condition_variable pool_wake, pool_idle;
@@ -30,7 +29,7 @@ static std::vector<char> pool_go;   // set for each helper that must start a sea
 static int pool_busy = 0;       // helpers still searching
 static int pool_building = 0;   // helpers whose memory is still being set up
 static int pool_active = 0;     // helpers that take part in the next search
-static int pool_games = 0;      // goes up by one for every ucinewgame; a helper then empties its own tables
+static int pool_games = 0;      // goes up on every ucinewgame, a helper then empties its own tables
 static bool pool_quit = false;
 static Limits pool_limits;
 static Position pool_pos;          // the root position of the search, copied before the main search moves on it
@@ -46,14 +45,12 @@ static void copy_settings(Search &d, const Search &s) {
 }
 static const char *START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-// waits until no search runs and every helper is built and asleep
 static void join() {
   if (worker.joinable()) worker.join();
   std::unique_lock<std::mutex> lk(pool_m);
   pool_idle.wait(lk, [] { return pool_busy == 0 && pool_building == 0; });
 }
 
-// the life of helper number i
 static void helper_loop(int i) {
   Search *h = new Search(S.tt);
   h->pos = new Position; h->silent = true; h->helper = true; h->lead = &S; h->start_depth = 1 + (i % 2);
@@ -78,7 +75,6 @@ static void helper_loop(int i) {
   }
 }
 
-// the Threads option: more helper threads are started when it grows; spare ones stay asleep when it shrinks
 static void set_threads(int n) {
   nthreads = n;
   std::lock_guard<std::mutex> lk(pool_m);
@@ -90,7 +86,6 @@ static void set_threads(int n) {
   }
 }
 
-// wakes the helpers for a search with the main search's limits already set
 static void start_helpers(const Limits &L) {
   std::lock_guard<std::mutex> lk(pool_m);
   for (int i = 0; i < pool_active; i++) { helpers[i]->nodes = 0; helpers[i]->stop = false; pool_go[i] = 1; }
@@ -115,13 +110,13 @@ static void set_position(std::istringstream &is) {
   else if (tok == "fen") {
     while (is >> tok && tok != "moves") fen += tok + " ";
   } else return;
-  if (!pos.set_fen(fen)) pos.set_fen(START);   // a bad FEN: the start position, not a broken board
+  if (!pos.set_fen(fen)) pos.set_fen(START);   // bad FEN gets the start position, not a broken board
   if (tok == "moves")
     while (is >> tok) {
       Move m = parse_move(pos, tok);
       if (!m) break;
       pos.make(m);
-      // a game near the end of the position stack: start again from here (older repeats are forgotten)
+      // near the end of the position stack so start again from here, older repeats are forgotten
       if (pos.sp > MAXSP - 400) { std::string f = pos.fen(); pos.set_fen(f); }
     }
 }
@@ -155,13 +150,13 @@ static void go(std::istringstream &is) {
     // a ponder search that ran out of depth still waits for ponderhit or stop before it answers
     while (S.pondering && !S.stop) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (int i = 0; i < nthreads - 1; i++) helpers[i]->stop = true;
-    // the answer goes out at once; the helpers are waited for by the next command, not by the clock
+    // answer goes out at once, the helpers get waited for by the next command not by the clock
     printf("bestmove %s\n", move_str(m).c_str());
     fflush(stdout);
   });
 }
 
-static std::string net_from;                 // where the network in use came from, for "info string"
+static std::string net_from;
 #ifdef MIDGE_DEV
 static const bool DEV_BUILD = true;          // the Eval option and the veto command exist in a DEV build only
 #else
@@ -197,15 +192,15 @@ static void bench(int depth) {
   fflush(stdout);
 }
 
-// LmrBase / LmrDiv (x100) as set by setoption; the defaults are the search's own init_lmr(0.8, 2.3)
+// x100 as set by setoption, defaults are init_lmr(0.8, 2.3)
 static int lmr_base_x100 = 80, lmr_div_x100 = 230;
 
 int main(int argc, char **argv) {
   tables::init();
   pos.set_fen(START);
   S.pos = &pos;
-  // the network: the one built into the binary first; a net named midge_net.bin beside the exe (or in the working
-  // folder) takes its place when there is one; EvalFile takes the place of both
+  // built in net first, then midge_net.bin beside the exe or in the working folder, EvalFile beats
+  // both
   {
     std::string self = argc > 0 ? argv[0] : "", err;
     nnue::load_embedded(err);
@@ -217,7 +212,7 @@ int main(int argc, char **argv) {
     if (!file && !built_in)
       nnue::no_net_exit(err.rfind("cannot open", 0) == 0 ? "no net is built into this program and no midge_net.bin was found"
                                                           : "midge_net.bin could not be used: " + err);
-    if (!file && err.rfind("cannot open", 0) != 0)   // a net file is there but is not usable: said, not hidden
+    if (!file && err.rfind("cannot open", 0) != 0)   // a net file is there but unusable, say so
       printf("info string midge_net.bin could not be used (%s): the built-in net is used\n", err.c_str());
   }
   std::string line;
@@ -235,7 +230,7 @@ int main(int argc, char **argv) {
       printf("option name MoveOverhead type spin default 50 min 0 max 5000\n");
       printf("option name EvalFile type string default <none>\n");
 #ifdef MIDGE_DEV
-      // test builds only: the switches the A/B matches flip
+      // test builds only, the switches the A/B matches flip
       printf("option name Eval type combo default nnue var nnue var hand var material\n");
       printf("option name QChecks type check default false\n");
       printf("option name Singular type check default true\n");
@@ -270,7 +265,8 @@ int main(int argc, char **argv) {
       printf("info string net loaded (%s)\n", net_from.c_str());
       printf("uciok\n");
     } else if (cmd == "isready") {
-      // ready means the helper threads of a new Threads value are built; a running search is not waited for
+      // ready means the helpers for a new Threads value are built. a running search is not waited
+      // for
       { std::unique_lock<std::mutex> lk(pool_m); pool_idle.wait(lk, [] { return pool_building == 0; }); }
       printf("readyok\n");
     }
@@ -297,9 +293,9 @@ int main(int argc, char **argv) {
       }
       else if (name == "EvalFile") {
         std::string err;
-        if (value.empty() || value == "<none>") {}     // the option's default, sent back by some GUIs: no change
+        if (value.empty() || value == "<none>") {}     // some GUIs send the default back, no change
         else if (nnue::load(value, err)) { net_from = value; printf("info string loaded %s\n", value.c_str()); }
-        else nnue::no_net_exit("EvalFile " + value + ": " + err);   // never a silent return to the net before
+        else nnue::no_net_exit("EvalFile " + value + ": " + err);   // never fall back silently to the net before
       } else if (name == "Eval" && DEV_BUILD) S.eval_mode = value == "material" ? EV_MATERIAL : value == "hand" ? EV_HAND : EV_NNUE;
       else if (name == "QChecks") S.qchecks = value == "true";
       else if (name == "Singular") S.singular = value == "true";
@@ -341,7 +337,7 @@ int main(int argc, char **argv) {
     else if (cmd == "quit") { S.stop = true; break; }
     else if (cmd == "d") printf("%s\n", pos.fen().c_str());
     else if (cmd == "evaltest" && nnue::loaded) {
-      // random games: the incremental eval after every move (and back down after unmakes) against a fresh one
+      // random games, incremental eval after every move against a fresh one
       int games = 200, bad = 0, checks = 0; is >> games;
       static nnue::AccStack inc, fresh;
       U64 r = 0x9E3779B97F4A7C15ULL;
@@ -367,7 +363,7 @@ int main(int argc, char **argv) {
       pos.set_fen(START);
     }
     else if (cmd == "acctest" && nnue::loaded) {
-      // every position of a full move tree: the lazily updated accumulators against a fresh build
+      // every position of a full move tree, lazy accumulators against a fresh build
       join();
       int depth = 3; is >> depth;
       static nnue::AccStack inc, fresh;
@@ -435,7 +431,7 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
   }
-  S.stop = true;   // end of input or quit: do not keep searching
+  S.stop = true;   // end of input or quit, stop searching
   stop_pool();
   return 0;
 }

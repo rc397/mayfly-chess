@@ -1,6 +1,3 @@
-// search.h: Midge's alpha-beta search and the veto. Written from scratch, 17 Nov 2026.
-// PVS with iterative deepening and aspiration windows, a transposition table, quiescence, null move, late move
-// reductions, futility and late move pruning, SEE; killers, history and counter moves for ordering.
 #pragma once
 #include <algorithm>
 #include <atomic>
@@ -25,9 +22,8 @@ struct TTable {
   TTEntry *t = nullptr;
   U64 mask = 0;
   uint8_t gen = 0;
-  // TTWays (19 Nov 2026; idea known from Stockfish, our own implementation). 1: one entry a slot, as before.
-  // 4: four neighbouring entries (one cache line) share a slot; a new position takes the place of the entry
-  // worth least, by its depth less four for every search since it was last used.
+  // 4 ways means four neighbouring entries (one cache line) share a slot. a new position replaces
+  // the one worth least, depth less four for every search since it was last used
   int ways = 1;
   void release() { if (t) ::operator delete[](t, std::align_val_t(64)); t = nullptr; }
   ~TTable() { release(); }
@@ -35,11 +31,11 @@ struct TTable {
     size_t n = 1;
     while (n * 2 * sizeof(TTEntry) <= (mb << 20)) n *= 2;
     release();
-    // not enough memory: half, and again. Lines of 64 bytes, so four entries sit in one cache line.
+    // not enough memory, halve and try again. 64 byte lines so four entries sit in one cache line
     while (!(t = (TTEntry *)::operator new[](n * sizeof(TTEntry), std::align_val_t(64), std::nothrow)) && n > 1024) n /= 2;
     mask = n - 1; clear();
   }
-  int clear_threads = 1;   // set from the Threads option: a table of many GB is cleared in parts
+  int clear_threads = 1;   // set from the Threads option, a table of many GB gets cleared in parts
   void clear() {
     size_t n = mask + 1;
     int th = n >= (size_t(1) << 24) ? std::min(clear_threads, 32) : 1;   // 256 MB and more
@@ -51,7 +47,6 @@ struct TTable {
     }
     for (auto &x : ts) x.join();
   }
-  // entries of the current search among the first 1000, as the UCI hashfull number
   int hashfull() const {
     int c = 0;
     for (size_t i = 0; i < 1000 && i <= mask; i++) {
@@ -60,7 +55,7 @@ struct TTable {
     }
     return c;
   }
-  void prefetch(U64 k) const { __builtin_prefetch(&t[k & mask & ~U64(ways - 1)]); }   // the entry a new position will ask for
+  void prefetch(U64 k) const { __builtin_prefetch(&t[k & mask & ~U64(ways - 1)]); }
   TTEntry *probe4(U64 k, bool &hit, TTData &d) {
     TTEntry *g = &t[k & mask & ~U64(3)], *victim = g;
     int least = 1 << 30;
@@ -69,7 +64,7 @@ struct TTable {
       TTData x;
       memcpy(&x, &dd, 8);
       if (dd && (kx ^ dd) == k) {
-        if ((x.bg >> 2) != (gen & 63)) {   // used again: it counts as this search's
+        if ((x.bg >> 2) != (gen & 63)) {   // used again so it counts as this searches
           x.bg = uint8_t((x.bg & 3) | ((gen & 63) << 2));
           memcpy(&dd, &x, 8);
           g[i].data = dd; g[i].keyx = k ^ dd;
@@ -99,8 +94,8 @@ struct TTable {
     memcpy(&o, &dd, 8);
     U64 ok = kx ^ dd;
     bool same = ok == k;
-    // an entry of this search that is much deeper stays, unless the new one is exact
-    // (with four entries a slot: only the same position's own deeper entry; another position's was chosen to go)
+    // a much deeper entry from this search stays unless the new one is exact. with four ways only
+    // the same positions own deeper entry
     if (dd && (o.bg >> 2) == (gen & 63) && depth + 4 < o.depth && bound != B_EXACT && (ways == 1 || same)) return;
     TTData n;
     n.move = (!same || m) ? m : o.move;
@@ -132,31 +127,28 @@ struct Search {
   TTable *tt = nullptr;   // shared by all threads of one search
   int eval_mode = EV_NNUE, qchecks = 0, singular = 1, contw = 1, corrw = 0, timescale = 160;
   int rfp_m = 80, fut_b = 100, fut_m = 90, lmp_b = 3;   // pruning margins (UCI options)
-  // search test switches, off (0) unless a match kept them (SeeQuiet 50 was kept: +22 Elo, +8 to +35, 800 games)
-  int nmp = 1;       // NullMove: the null-move cut (off only for tests)
-  int nmpv = 0;      // NmpVerify: from this depth a null-move cutoff is checked by a search without null moves
-  int nmp_min_ply = 0;   // inside a verification search: no null move above this ply
-  int seeq = 50;     // SeeQuiet: at shallow depth skip a quiet move that loses more than seeq x depth by exchange
-  int tmstab = 0;    // TmStab: think shorter when the best move has stayed the same, longer when it changed
-  int singx = 0;     // SingularX: two plies when the table move is far ahead; one less when another move is close
-  int caph = 0;      // CapHist: captures that caused cutoffs before are tried earlier
-  int probcut = 0;   // ProbCut: a good capture that still beats beta + probcut at reduced depth cuts the node
-  int chist[12][64][6] = {};   // capture history: moving piece, target square, captured type
-  // ---- 19 Nov 2026: ideas known from Stockfish (notes/stockfish_gap_report.md), our own implementation and our
-  // own first numbers; every one is off at 0 and the search is then the same as before ----
-  int histp = 0;     // HistPrune: at depth 4 and less a plain quiet move whose history is below -histp x depth is skipped
-  int phist = 0;     // PawnHist: quiet moves also get a history by pawn structure (piece, target square)
-  int cont4 = 0;     // Cont4: the continuation history also looks four plies back (at half weight)
-  int prevb = 0;     // PriorBonus: when a node fails low, the quiet move that led to it is rewarded
-  int lmrx = 0;      // LmrX, one bit each: 1 one more when the table move is a capture; 2 one more once three of
-                     // this node's moves were refuted by a cutoff; 4 after a reduced search beats alpha the full
-                     // search goes a ply deeper or shallower by how far it beat it; 8 one more when the static
-                     // score is not improving; 16 losing captures are reduced too (half the table's value)
-  int corrx = 0;     // CorrX: percent of the mean of four corrections (pawns, white's pieces, black's pieces, the
-                     // last two moves), each the running mean of search result minus the network's own score
-  int ttfirst = 0;   // TtFirst (our own, 19 Nov 2026): the table's move is searched before the other moves get their
-                     // ordering scores; a cutoff there saves the scoring, and the others are scored with fresher history
-  int tmx = 0;       // TmX: thinking time by the best move's share of the nodes, its stability and a falling score
+  int nmp = 1;       // null move cut, off only for tests
+  int nmpv = 0;      // from this depth a null move cutoff gets checked by a search without null moves
+  int nmp_min_ply = 0;   // inside a verification search, no null move above this ply
+  int seeq = 50;     // skip a quiet move losing more than seeq x depth by exchange. 50 was kept, +22 elo in 800 games
+  int tmstab = 0;    // think shorter when the best move stayed the same, longer when it changed
+  int singx = 0;     // two plies when the table move is far ahead, one less when another move is close
+  int caph = 0;      // captures that caused cutoffs before get tried earlier
+  int probcut = 0;   // a good capture that still beats beta + probcut at reduced depth cuts the node
+  int chist[12][64][6] = {};   // capture history by moving piece, target square, captured type
+  // ideas known from stockfish, own implementation. each one is off at 0
+  int histp = 0;     // at depth 4 and less skip a plain quiet move whose history is below -histp x depth
+  int phist = 0;     // quiet moves also get a history by pawn structure
+  int cont4 = 0;     // continuation history also looks four plies back at half weight
+  int prevb = 0;     // when a node fails low the quiet move that led to it is rewarded
+  int lmrx = 0;      // one bit each
+                     // 1 one more when the table move is a capture. 2 one more once three moves
+                     // here were refuted. 4 full search a ply deeper or shallower by how far the
+                     // reduced one beat alpha. 8 one more when not improving. 16 losing captures
+                     // get reduced too
+  int corrx = 0;     // percent of the mean of four corrections (pawns, white pieces, black pieces, last two moves)
+  int ttfirst = 0;   // table move is searched before the others get scored, a cutoff there saves the scoring
+  int tmx = 0;       // thinking time by the best moves share of nodes, its stability and a falling score
   std::vector<int> ph;          // pawn history [pawn key & 1023][piece][to], made when the switch is on
   int cnp[2][2][16384] = {};    // corrections by the pieces of white and of black, for each side to move
   std::vector<int> ccorr;       // corrections by the last two moves (piece and target of each)
@@ -174,7 +166,6 @@ struct Search {
     if (ply < 2 || !played[ply - 1] || !played[ply - 2]) return nullptr;
     return &ccorr[(mpc[ply - 1] * 64 + mto(played[ply - 1])) * 768 + mpc[ply - 2] * 64 + mto(played[ply - 2])];
   }
-  // CorrX: the mean of the four tables, in centipawns, times corrx percent
   int correction(int ply) {
     int us = pos->side, sum = corr[us][pos->pkey & 16383] + cnp[us][0][pos->npkey[0] & 16383] + cnp[us][1][pos->npkey[1] & 16383], n = 3;
     if (int *c = ccp(ply)) { sum += *c; n++; }
@@ -183,24 +174,24 @@ struct Search {
   int corr[2][16384] = {};   // search result minus static eval, by pawn structure, in 1/256 cp
   Move excl[MAXPLY + 2] = {};   // a move left out of this node (the singular test)
   bool silent = false;
-  int rootdepth = 1;     // the depth of the current iteration
+  int rootdepth = 1;
   std::atomic<bool> stop{false};
-  std::atomic<U64> nodes{0};             // written by its own thread only; the main thread reads the helpers'
+  std::atomic<U64> nodes{0};             // written by its own thread only, main thread reads the helpers
   U64 node_limit = 0;
   std::vector<Search *> *team = nullptr;   // the helper searches, for the node total
   int team_n = 0;
   U64 all_nodes() const { U64 n = nodes; for (int i = 0; team && i < team_n; i++) n += (*team)[i]->nodes; return n; }
   int seldepth = 0;
   int64_t soft_ms = 0, hard_ms = 0;
-  int overhead = 50;                     // MoveOverhead: ms kept back for the move's way to the GUI
-  std::atomic<bool> pondering{false};    // go ponder: no clock until ponderhit
-  std::atomic<int64_t> start_us{0};      // when the clock of this search started
+  int overhead = 50;                     // ms kept back for the moves way to the GUI
+  std::atomic<bool> pondering{false};    // go ponder, no clock until ponderhit
+  std::atomic<int64_t> start_us{0};
   bool timed = false;
-  // Every table below starts at zero. A helper thread's Search is made on the heap, where memory is not zero by
-  // itself: a release build with 2 threads read tables that were never set and crashed (found 21 Nov 2026).
+  // every table starts at zero. a helpers Search lives on the heap where memory isnt zeroed, a 2
+  // thread release build read unset tables and crashed
   Move killers[MAXPLY + 2][2] = {};
   int hist[2][64][64] = {};
-  // continuation history: (piece and target of the move 1 or 2 plies back) -> (piece and target of this move)
+  // (piece and target of the move 1 or 2 plies back) to (piece and target of this move)
   std::vector<int> cont = std::vector<int>(12 * 64 * 12 * 64, 0);
   int mpc[MAXPLY + 2] = {};
   int &ch(int ppc, int pto, int pc, int to) { return cont[((ppc * 64 + pto) * 12 + pc) * 64 + to]; }
@@ -220,21 +211,20 @@ struct Search {
   Move played[MAXPLY + 2] = {};
   int lmr[64][64] = {};
   std::vector<Move> rootonly;
-  int multipv = 1;               // MultiPV: how many root moves the main thread reports at each depth
+  int multipv = 1;               // how many root moves the main thread reports at each depth
   std::vector<Move> rootskip;    // root moves left out of this search (the better lines, for MultiPV)
   bool root_limited() const { return !rootonly.empty() || !rootskip.empty(); }
   Move root_best = NO_MOVE;
   int root_score = 0, done_depth = 0;
 
-  // late move reduction table: base + ln(depth) ln(move number) / div
+  // base + ln(depth) ln(move number) / div
   void init_lmr(double base, double div) {
     for (int d = 0; d < 64; d++)
       for (int m = 0; m < 64; m++) lmr[d][m] = (d && m) ? int(base + std::log(d) * std::log(m) / div) : 0;
   }
   int start_depth = 1;   // helpers start deeper to spread the work
   bool helper = false;
-  Search *lead = nullptr;   // a helper's main search
-  // a new game: the move ordering tables start empty
+  Search *lead = nullptr;
   void new_game() {
     memset(hist, 0, sizeof hist); memset(counter, 0, sizeof counter); std::fill(cont.begin(), cont.end(), 0);
     memset(corr, 0, sizeof corr); memset(chist, 0, sizeof chist);
@@ -248,20 +238,20 @@ struct Search {
   }
   static int64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
   int64_t elapsed() const { return (now_us() - start_us) / 1000; }
-  // the opponent played the expected move: the clock starts now
+  // the opponent played the expected move, clock starts now
   void ponderhit() { start_us = now_us(); pondering = false; }
   // depth 1 is never cut short, so there is always a searched move to play
   bool halt() const { return stop && rootdepth > 1; }
-  // set by a program that uses Midge as a library: when the flag it points at goes up, the look ends
+  // for a program using midge as a library. when the flag it points at goes up the look ends
   const std::atomic<bool> *hurry = nullptr;
-  // a second flag for the library: it ends a look only once the look has searched hurry2_min nodes
+  // second flag, ends a look only once it has searched hurry2_min nodes
   const std::atomic<bool> *hurry2 = nullptr;
   U64 hurry2_min = 0;
   bool out_of_time() const { return timed && !pondering && elapsed() >= hard_ms; }
   void check_time() {
     if (lead) {
-      // a helper watches the main search's clock and stop flag. With more threads than CPUs the main thread
-      // can be off the CPU when its time runs out; whichever thread is running then ends the search for all.
+      // a helper watches the main searches clock too. with more threads than cpus the main thread
+      // can be off the cpu when its time runs out
       if (lead->stop || lead->out_of_time()) { lead->stop = true; stop = true; }
       return;
     }
@@ -270,7 +260,6 @@ struct Search {
     if (hurry2 && nodes >= hurry2_min && hurry2->load(std::memory_order_relaxed)) stop = true;
   }
   int evaluate() {
-    // the network, always; another evaluation only where a DEV build or the veto asked for it by name
     int e = eval_mode == EV_NNUE ? nnue::evaluate(*pos, *acc)
             : eval_mode == EV_MATERIAL ? handeval::material(*pos) : handeval::evaluate(*pos);
     e = std::clamp(e, -30000, 30000);        // inside int16 and below the mate scores
@@ -278,8 +267,8 @@ struct Search {
   }
   void do_move(Move m) {
     {
-      // the table line of the next position is asked for before the move is made, from a guess of its key that is
-      // right for plain moves and captures (the others get theirs after the move, as before); no result changes
+      // ask for the table line before the move is made, from a guess of the key thats right for
+      // plain moves and captures
       const Position &p = *pos;
       int f = mfrom(m), t = mto(m), pc = p.board[f];
       U64 k = p.key ^ Zpsq[pc][f] ^ Zpsq[pc][t] ^ Zside;
@@ -288,16 +277,15 @@ struct Search {
     }
     pos->make(m); acc->computed[pos->sp] = false;
     tt->prefetch(pos->key);
-    nodes.store(nodes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);   // no lock: one writer
+    nodes.store(nodes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);   // no lock, one writer
   }
   void undo() { pos->unmake(); }
-  // Is the side to move in check? The node that made the move has just worked it out for this very position
-  // (to know whether the move gives check); the answer is kept with the position's key and used again here.
+  // the node that made the move already worked out if it gives check, reuse that here
   U64 chk_key = 0;
   bool chk_val = false;
   bool in_chk() const { return pos->key == chk_key ? chk_val : pos->in_check(); }
 
-  // static exchange: material the side to move gains with m if both sides keep taking with their cheapest piece
+  // material gained with m if both sides keep taking with their cheapest piece
   int see(Move m) const {
     const Position &p = *pos;
     int f = mfrom(m), t = mto(m), fl = mflag(m);
@@ -358,7 +346,7 @@ struct Search {
     std::swap(ml[i], ml[b]); std::swap(sc[i], sc[b]);
     return ml[i];
   }
-  // the fifty-move count is full: a draw, unless the side to move is already checkmated
+  // fifty move count is full, a draw unless the side to move is already mated
   bool mated_now() { Move t[256]; return pos->in_check() && gen_moves(*pos, t, GEN_ALL) == 0; }
   bool non_pawn(int c) const { return (pos->occ[c] & ~pos->pieces(c, PAWN) & ~pos->pieces(c, KING)) != 0; }
 
@@ -382,7 +370,7 @@ struct Search {
     if (!inchk) {
       if (qlazy && !hit && std::abs(beta) < MATE_BOUND && std::abs(alpha) < MATE_BOUND) {
         int me = handeval::material(*pos);
-        if (me - qlazy >= beta) return me - qlazy;              // far above the window: the stand-pat cut
+        if (me - qlazy >= beta) return me - qlazy;              // far above the window, stand pat cut
         if (me + qlazy + SEEV[QUEEN] <= alpha) return me + qlazy;   // far below it even after winning a queen
       }
       ev = hit ? td.eval : evaluate();
@@ -479,7 +467,8 @@ struct Search {
         if (halt()) return 0;
         if (s >= beta) {
           if (!nmpv || depth < nmpv || nmp_min_ply) return s >= MATE_BOUND ? beta : s;
-          // deep enough to matter: the same reduced depth again, with no null move in its upper three quarters
+          // deep enough to matter, same reduced depth again with no null move in its upper three
+          // quarters
           nmp_min_ply = ply + std::max(1, 3 * (depth - 1 - R) / 4);
           int v = search(beta - 1, beta, depth - 1 - R, ply, false);
           nmp_min_ply = 0;
@@ -488,8 +477,8 @@ struct Search {
         }
       }
     }
-    if (iir && depth >= iir && ttm == NO_MOVE && !inchk && !ex) depth--;   // no table move: one ply shallower
-    // ProbCut: a capture that does not lose material and still beats beta by a margin at reduced depth
+    if (iir && depth >= iir && ttm == NO_MOVE && !inchk && !ex) depth--;   // no table move, one ply shallower
+    // a capture that doesnt lose material and still beats beta by a margin at reduced depth
     if (probcut && !pvnode && !inchk && !ex && depth >= 5 && std::abs(beta) < MATE_BOUND &&
         !(hit && td.depth >= depth - 3 && tts < beta + probcut)) {
       int pb = beta + probcut;
@@ -508,11 +497,11 @@ struct Search {
         if (v >= pb) { tt->store(e, pos->key, to_tt(v, ply), rawev, m, depth - 3, B_LOWER); return v; }
       }
     }
-    if (!ttm && !ex && depth >= iir_d && (pvnode || cutnode)) depth--;   // no hint from the table: a cheaper look first
+    if (!ttm && !ex && depth >= iir_d && (pvnode || cutnode)) depth--;   // no hint from the table, a cheaper look first
 
     Move ml[256]; int sc[256];
     int n = gen_moves(*pos, ml, GEN_ALL);
-    bool lazy = false;   // TtFirst: the table's move stands first and the others are not scored yet
+    bool lazy = false;   // table move goes first, the rest are not scored yet
     if (ttfirst && ttm != NO_MOVE)
       for (int i = 0; i < n; i++)
         if (ml[i] == ttm) { std::swap(ml[0], ml[i]); sc[0] = 30000000; lazy = true; break; }
@@ -535,7 +524,8 @@ struct Search {
           if (seeq && depth <= seeq_d && m != ttm && see(m) < -seeq * depth) continue;          // the quiet move loses material
         } else if (depth <= badcap_d && sc[i] < 0 && see(m) < -badcap_m * depth) continue;         // a bad capture, shallow
       }
-      // singular extension: if every other move fails well below the table's score, the table move gets one more ply
+      // singular extension. if every other move fails well below the table score the table move
+      // gets one more ply
       int ext = 0;
       if (singular && !root && m == ttm && !ex && depth >= sing_d && hit && td.depth >= depth - 3 && (tb & B_LOWER) && std::abs(tts) < MATE_BOUND) {
         int sb = tts - sing_m * depth;
@@ -544,8 +534,8 @@ struct Search {
         excl[ply] = NO_MOVE;
         if (halt()) return 0;
         if (sv < sb) ext = (singx && !pvnode && sv < sb - 40 && ply < 2 * rootdepth) ? 2 : 1;
-        else if (sb >= beta) return sb;   // several moves beat beta: cut here
-        else if (singx && tts >= beta) ext = -1;   // a second move is close and the table move beats beta: look less
+        else if (sb >= beta) return sb;   // several moves beat beta, cut here
+        else if (singx && tts >= beta) ext = -1;   // a second move is close and the table move beats beta, look less
       }
       int hv = quiet ? qhist(ply, m, pos->board[mfrom(m)]) : 0;
       played[ply] = m; mpc[ply] = pos->board[mfrom(m)]; wasq[ply] = quiet;
@@ -560,7 +550,7 @@ struct Search {
       if (searched == 0) s = -search(-beta, -alpha, nd, ply + 1, false);
       else {
         int r = 0;
-        bool badcap = (lmrx & 16) && !quiet && sc[i] < 0;   // LmrX 16: a capture that loses material by exchange
+        bool badcap = (lmrx & 16) && !quiet && sc[i] < 0;   // a capture that loses material by exchange
         if (depth >= 3 && searched >= 1 + 2 * pvnode && (quiet || badcap) && !gives) {
           r = lmr[std::min(depth, 63)][std::min(searched, 63)];
           if (badcap) r /= 2;
@@ -573,7 +563,8 @@ struct Search {
         }
         s = -search(-alpha - 1, -alpha, nd - r, ply + 1, true);
         if (s > alpha && r > 0) {
-          // LmrX 4: far above the best so far, the full search goes one ply deeper; barely above it, one shallower
+          // far above the best so far the full search goes a ply deeper, barely above it one
+          // shallower
           int full = nd + ((lmrx & 4) ? (s > best + 50 + 2 * nd) - (s < best + 8) : 0);
           if (full > nd - r) s = -search(-alpha - 1, -alpha, full, ply + 1, !cutnode);
         }
@@ -634,13 +625,13 @@ struct Search {
     if (!legal) return ex ? alpha : root && root_limited() ? 0 : (inchk ? -MATE + ply : 0);
     if (best == -INF) return alpha;   // every move was pruned (cannot happen before one is searched)
     int bound = best >= beta ? B_LOWER : best > oalpha ? B_EXACT : B_UPPER;
-    // PriorBonus: nothing here reached alpha, so the quiet move that led here was a good one for the other side
+    // nothing here reached alpha so the quiet move that led here was a good one for the other side
     if (prevb && bound == B_UPPER && depth >= 3 && ply > 0 && !ex && played[ply - 1] && wasq[ply - 1]) {
       Move pm = played[ply - 1];
       int b = std::min(depth * depth * 8, 800), &h = hist[pos->side ^ 1][mfrom(pm)][mto(pm)];
       h += b - h * b / 16384;
     }
-    // CorrX: each of the four tables moves toward (search result minus the network's own score)
+    // each of the four tables moves toward search result minus the nets own score
     if (corrx && !inchk && !ex && (!bm || !is_cap(bm)) && std::abs(best) < MATE_BOUND &&
         !(bound == B_LOWER && best <= rawsev[ply]) && !(bound == B_UPPER && best >= rawsev[ply])) {
       int us = pos->side, w = std::min(depth + 1, 16), goal = std::clamp(best - rawsev[ply], -400, 400) * 256;
@@ -664,11 +655,9 @@ struct Search {
     return "cp " + std::to_string(s);
   }
 
-  // one whole search: the limits, then iterative deepening; returns the best move
   Move think(const Limits &L) { set_limits(L); return iterate(L); }
 
-  // the clock and the limits of a new search. The main search sets them before its helpers are woken,
-  // because the helpers read its clock.
+  // main search sets these before its helpers wake, the helpers read its clock
   void set_limits(const Limits &L) {
     start_us = now_us();
     nodes = 0; node_limit = L.nodes; timed = false;
@@ -678,13 +667,12 @@ struct Search {
       timed = true;
       int mtg = L.movestogo > 0 ? std::min(L.movestogo, 40) : tm_mtg;
       int64_t avail = std::max<int64_t>(1, mine - overhead);
-      soft_ms = std::min(avail, (avail / mtg + inc * 3 / 4) * timescale / 100);   // TimeScale: percent of the usual share
+      soft_ms = std::min(avail, (avail / mtg + inc * 3 / 4) * timescale / 100);   // percent of the usual share
       hard_ms = std::min(avail, std::max(soft_ms, avail / 4) > soft_ms * 4 ? soft_ms * 4 : std::max(soft_ms, avail / 4));
       hard_ms = std::min(hard_ms, avail);
     }
   }
 
-  // iterative deepening from the limits already set
   Move iterate(const Limits &L) {
     if (!helper) tt->gen++;
     acc->reset();
@@ -726,8 +714,7 @@ struct Search {
         printf("\n");
         fflush(stdout);
       }
-      // MultiPV: the next best root moves at this depth, each found with the better ones left out. The first
-      // line above is the search's own result and is not touched by this.
+      // next best root moves at this depth, each found with the better ones left out
       if (multipv > 1 && !helper && !silent && !stop) {
         rootskip.clear();
         Move line = best;
@@ -752,14 +739,13 @@ struct Search {
       if (stop) break;
       stable = best == last_best ? stable + 1 : 0;
       last_best = best;
-      // TmStab: no new depth starts after this share of the soft time: 130% of the usual half right after the
-      // best move changed, 9 points less for each depth it stays, down to 67%
+      // no new depth after this share of the soft time. 130% of the usual half right after the best
+      // move changed, 9 points less for each depth it stays, down to 67%
       int64_t share = tmstab ? soft_ms / 2 * std::max(67, 130 - 9 * stable) / 100 : soft_ms * tm_share / 100;
       if (tmx && best) {
-        // TmX (our own rule and numbers): the usual half of the soft time, times
-        //   1.45 less the best move's share of this search's nodes (a move that took nearly all of them is settled),
-        //   1.2 right after the best move changed, 0.85 once it has held four depths,
-        //   and up to 1.6 when the score has fallen (against this side's last search, or two depths ago)
+        // usual half of the soft time, times 1.45 less the best moves share of nodes, 1.2 right
+        // after the best move changed, 0.85 once it held four depths, up to 1.6 when the score has
+        // fallen
         U64 all = nodes.load(std::memory_order_relaxed);
         double eff = all ? double(rootn[mfrom(best)][mto(best)]) / double(all) : 0.5;
         double f = (1.45 - eff) * (stable == 0 ? 1.2 : stable >= 4 ? 0.85 : 1.0);
@@ -776,38 +762,32 @@ struct Search {
     return best;
   }
 
-  // A short look for another program (midge_lib.cpp): iterative deepening to `depth`, stopped near `cap` nodes.
-  // The move ordering tables are left as they are between calls. Returns the score of the last finished depth;
-  // quick_static holds the network's own evaluation of the position.
+  // a short look for another program. iterative deepening to depth, stopped near cap nodes. the
+  // ordering tables are left alone between calls
   int quick_static = 0;
-  // qlazy (19 Nov 2026, for the short looks; 0 = off): in quiescence, a position whose material count is this many
-  // centipawns beyond the window is cut on the count alone, without asking the network.
+  // in quiescence a position whose material is this many cp beyond the window is cut on the count
+  // alone, no net call. 0 is off
   int qlazy = 0;
-  // Options for quick(), set by midge_lib (19 Nov 2026); both off by default, so nothing else changes:
-  //   quick_asp     aspiration windows from depth 5, as the normal search uses them (fewer nodes for each depth)
-  //   quick_stable  stop once the best move has stayed the same for this many depths in a row and the score has
-  //                 moved by no more than 12 cp over them (from depth 6); 0 = off
+  // quick_asp uses aspiration windows from depth 5. quick_stable stops once the best move held this
+  // many depths and the score moved 12 cp or less
   bool quick_asp = false;
   int quick_stable = 0;
   int quick_stable_d = 6, quick_stable_cp = 12;   // the stable stop's first depth and its score band
   int quick_asp_delta = 18;                        // the first half-width of quick()'s aspiration window
-  // More settings for the short looks (19 Nov 2026), each at the engine's own value unless the library sets it:
-  //   rfp_d   the deepest depth the static cut above beta is tried at       nmp_r, nmp_div  the null move's reduction
-  //   razor   0 off; at depth 1 and 2, a static score this far (times depth) below alpha goes straight to quiescence
-  //   iir     0 off; from this depth a node with no table move is searched one ply shallower
-  //   qmax    0 off; quiescence stops taking after this many plies of captures (unless in check)
+  // razor, iir and qmax are off at 0. rfp_d is the deepest depth the static cut above beta is tried
+  // at
   int rfp_d = 7, nmp_r = 3, nmp_div = 4, razor = 0, iir = 0, qmax = 0;
-  // The search's other fixed numbers as fields (19 Nov 2026), each at the value the code had, for the tuner:
+  // the other fixed numbers as fields so the tuner can reach them
   int asp_delta = 18;     // the first half-width of the aspiration window
-  int nmp_evdiv = 200;    // null move: one more ply of reduction for each this many centipawns above beta (up to 3)
+  int nmp_evdiv = 200;    // null move reduces one more ply for each this many cp above beta, up to 3
   int lmp_d = 5;          // late move pruning up to this depth
   int seeq_d = 6;         // SeeQuiet up to this depth
   int badcap_m = 100, badcap_d = 5;   // a capture losing more than badcap_m x depth is skipped up to badcap_d
   int fut_d = 6;          // futility up to this depth
-  int sing_d = 8, sing_m = 2;   // singular test from this depth; its bar is the table score less sing_m x depth
+  int sing_d = 8, sing_m = 2;   // singular test from this depth, its bar is the table score less sing_m x depth
   int lmr_hdiv = 12000;   // history points for one ply less reduction
-  int hb_mul = 16, hb_max = 1600;   // history bonus: depth x depth x hb_mul, at most hb_max
-  int qs_delta = 180;     // quiescence: a capture that cannot bring the score within this of alpha is skipped
+  int hb_mul = 16, hb_max = 1600;   // history bonus is depth x depth x hb_mul, at most hb_max
+  int qs_delta = 180;     // skip a capture in quiescence that cant bring the score within this of alpha
   int iir_d = 4;          // without a table move, pv and cut nodes from this depth are searched one ply shallower
   int tm_share = 50;      // no new depth starts after this percent of the soft time
   int tm_mtg = 28;        // moves the remaining time is spread over when the GUI gives none
@@ -852,14 +832,14 @@ struct Search {
     return s;
   }
 
-  // ---------------- veto: does a chosen move lose material by force? ----------------
+  // veto, does a chosen move lose material by force
   int veto_eval = EV_MATERIAL;
   U64 veto_nodes_cap = 4000000;
   int veval() {
     return veto_eval == EV_NNUE && nnue::loaded ? nnue::evaluate(*pos, *acc) : veto_eval == EV_HAND ? handeval::evaluate(*pos) : handeval::material(*pos);
   }
-  // captures, queen promotions and checks for d more plies (every evasion when in check), then captures only;
-  // the side to move may always stand pat unless in check
+  // captures, queen promotions and checks for d more plies, then captures only. the side to move
+  // may stand pat unless in check
   int fsearch(int alpha, int beta, int ply, int d) {
     if (nodes >= veto_nodes_cap) { stop = true; return 0; }
     if (ply >= MAXPLY) return veval();
@@ -888,7 +868,8 @@ struct Search {
     return best;
   }
   struct VetoResult { Move best; int vbest, vmove; bool flag, complete; U64 nodes; };
-  // forcing mode: each root move, then the forcing search to depth d; full mode: the ordinary search to depth d
+  // forcing mode runs each root move then the forcing search to depth d. full mode is the ordinary
+  // search
   VetoResult veto(Move mv, int d, bool full, int margin) {
     VetoResult r{NO_MOVE, -INF, -INF, false, true, 0};
     start_us = now_us();
@@ -916,7 +897,7 @@ struct Search {
   }
 };
 
-// The numbers a tuner may set, with their bounds (a DEV build lists each as the UCI option T_<name>).
+// what a tuner may set, with bounds. a DEV build lists each as UCI option T_name
 struct Tunable { const char *name; int Search::*p; int lo, hi; };
 inline const Tunable TUNABLES[] = {
     {"AspDelta", &Search::asp_delta, 4, 120},     {"NmpR", &Search::nmp_r, 1, 6},

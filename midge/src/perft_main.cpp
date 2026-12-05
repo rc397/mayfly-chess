@@ -1,5 +1,5 @@
-// perft_main.cpp: move generation check. "perft_main FEN DEPTH" prints the node count and the time;
-// "perft_main -" reads lines "FEN;DEPTH;EXPECTED" from stdin and prints PASS or FAIL for each.
+// perft_main FEN DEPTH prints nodes and time. perft_main - reads rows of FEN, DEPTH, EXPECTED
+// (split by semicolons) from stdin
 #include <chrono>
 #include <iostream>
 #include "chess.h"
