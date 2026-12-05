@@ -1,14 +1,3 @@
-"""Classify the search's collisions and count transpositions in the tree.
-
-A collision is a descent that reaches a node already pending in the current batch. Two kinds are
-possible in principle, two descents picking the same child (which virtual loss should prevent) and the
-same position reached by a different move order. Every node has one parent, so a transposition builds
-a different node with the same key, which the eval cache serves, and never shows as a collision. This
-reports how concentrated the collisions are, and how many tree nodes duplicate a position elsewhere in
-the tree (their network cost is saved by the cache, but their statistics are split).
-
-    python chess/classify_collisions.py [POSITIONS] [VISITS]
-"""
 import os, sys, glob, random, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -52,12 +41,12 @@ if __name__ == "__main__":
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             self.hit_node = collections.Counter()   # which node object absorbed the collision
-            self.hit_key = collections.Counter()    # which POSITION it was
+            self.hit_key = collections.Counter()    # which position it was
             self.hit_depth = collections.Counter()
 
         def _unwind(self, path):
-            # _unwind is called at the moment of the collision with the real path, so the pending
-            # node is the child the last step chose
+            # _unwind is called at the moment of the collision with the real
+            # path, so the pending node is the child the last step chose
             if path:
                 # a path step is (node, edge, provisional value)
 
@@ -72,7 +61,6 @@ if __name__ == "__main__":
             return super()._unwind(path)
 
     def walk(root):
-        """Every node in the tree, so duplicates by position can be counted."""
         seen, stack = [], [root]
         while stack:
             n = stack.pop()

@@ -1,13 +1,3 @@
-"""A game memory that adapts to the opponent by learning from the moves they actually play.
-
-The first version updated its fast weight to reconstruct the next position's representation, which
-says nothing about the player, and it learned nothing a control could not. This version takes one
-gradient step per ply on the cross-entropy of the move the opponent actually played. The target is
-their choice, it cannot be gamed, and it needs no labels at inference. The signal exists, since in
-one sample of 46 grandmasters the same player in the same position repeated their own move 82.5
-percent of the time against 63.2 percent across different players. The outer training differentiates
-through the inner steps, so it learns how fast to adapt, what to remember and whether to trust it.
-"""
 import math
 import torch
 import torch.nn as nn
@@ -15,12 +5,6 @@ import torch.nn.functional as F
 
 
 class GameMemoryV2(nn.Module):
-    """A fast weight carried across a game, updated by gradient descent on the opponent's moves.
-
-    The state is a low-rank correction to the representation the policy head reads. A full d by d
-    update per ply would be expensive and far more capacity than one game of evidence can fill.
-    """
-
     def __init__(self, d, rank=16, eta=0.5, gate=-2.0):
         super().__init__()
         self.d, self.rank = d, rank
@@ -35,17 +19,11 @@ class GameMemoryV2(nn.Module):
         return self.U0.unsqueeze(0).expand(B, self.rank, self.rank).to(device, dtype).contiguous()
 
     def read(self, h, U):
-        """Correct the representation by what has been learned about this opponent so far."""
         z = (h @ self.down).unsqueeze(1)                     # (B, 1, r)
         corr = torch.bmm(z, U).squeeze(1) @ self.up          # (B, d)
         return h + torch.sigmoid(self.gate) * corr
 
     def update(self, h, policy_head, target_move, U, create_graph=True):
-        """One gradient step on the cross-entropy of the move they actually played.
-
-        h is the position before their move, policy_head turns a representation into move logits, and
-        target_move is what they played, as move indices (B,).
-        """
         U = U.requires_grad_(True) if not U.requires_grad else U
         logits = policy_head(self.read(h, U))
         loss = F.cross_entropy(logits, target_move, reduction="mean")

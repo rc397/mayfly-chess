@@ -1,13 +1,3 @@
-"""
-train_chess_finetune fine-tunes ckpt_chess_net.pt with extra weight on the deep-labelled repertoire positions.
-
-A fraction REP_FRAC of every batch comes from rich/rich_rep_*.jsonl (written by annotate_fens.py) and the
-rest from the general rich files. The learning rate is lower than a from-scratch run. Saves
-ckpt_chess_net_rep.pt so the base model stays intact for comparison.
-
-  python chess/train_chess_finetune.py [ITERS=20000] [BSZ=128] [REP_FRAC=0.85] [LR=1.5e-4]
-Needs a GPU, and annotate_fens.py run first.
-"""
 import os, sys, glob, json, time, random, math
 import numpy as np, torch, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -25,7 +15,7 @@ bf16 = device == "cuda" and torch.cuda.is_bf16_supported()
 ctx = torch.autocast("cuda", dtype=torch.bfloat16) if bf16 else nullcontext()
 TEMP = 100.0
 
-def encode(rec):                                   # identical record encoding to train_chess_net
+def encode(rec):
     board = chess.Board(rec["fen"])
     ids, cast, flip = board_to_ids(board)
     tk = rec["topk"]

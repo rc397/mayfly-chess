@@ -1,13 +1,3 @@
-"""Score checkpoints on the same frozen held-out batches, as arms_search.py does, so they can be compared.
-
-kaggle_train_ctl.py uses this to score a TPU-trained checkpoint against the local one before swapping
-them in, since a run at a much larger batch can train and still make the network worse.
-
-    python chess/ckpt_score.py OUT.json CKPT [CKPT ...]
-    env SCORE_BATCHES=60, SCORE_DIR, SCORE_DEVICE=cuda (cpu to test beside a busy GPU)
-
-Writes {path: {iter, q, policy_legal, top1_legal, top3_legal, dp_q, lv_q, dh_q, ...}}.
-"""
 import json
 import os
 import shutil

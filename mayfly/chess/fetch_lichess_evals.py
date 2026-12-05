@@ -1,23 +1,3 @@
-"""Convert the Lichess evaluation database into packed 112-byte policy shards (the lz corpus).
-
-About 410 million Stockfish-evaluated positions, CC0, 22 GB compressed, with a median search depth of
-32 and several principal variations per position, which map onto the top-five policy target. The
-archive is downloaded once (resumably) and then decompressed and converted on the fly. The line offset
-is recorded as it goes, so a restart skips what is already converted, and with GUARD on every record
-is checked against a hash of what is already on disk, so a wrong offset cannot write duplicates.
-
-Dropped are positions whose evaluations have fewer than MIN_PVS variations or depth under MIN_DEPTH,
-positions already at game over, and positions with impossible material. Mate scores are clamped to
-fit the record.
-
-    python chess/fetch_lichess_evals.py [MAX_POSITIONS]
-    env OUT (shard folder), PREFIX=lz, MIN_PVS=3, MIN_DEPTH=20, SHARD=4000000,
-        SKIP=-1 (lines to skip, -1 reads the recorded offset, 0 starts from the top),
-        GUARD=1 (check every record against what is already written),
-        RESUMES=40 (times to reopen the stream after a broken connection),
-        LOCAL=1 (download the archive first rather than streaming it), LOCAL_PATH,
-        STRIPE, STRIPE_ID, TAG (parallel workers on interleaved lines)
-"""
 import os, sys, io, json, time, glob, contextlib
 import numpy as np
 import requests, zstandard
@@ -43,16 +23,14 @@ LOCAL = E("LOCAL", "1") == "1"
 
 
 def _flag(name, default):
-    """A named command line flag, or the environment, or the default."""
     try:
         return sys.argv[sys.argv.index(name) + 1]
     except (ValueError, IndexError):
         return default
 
 
-# Converting is one core's work, so several workers take interleaved lines, worker k taking every
-# line whose count modulo STRIPE is k. Skipping a line is far cheaper than converting it, and every
-# worker reads the same local archive, which the OS cache serves after the first pass.
+# converting is one cores work, so several workers take interleaved
+# lines. skipping a line is far cheaper than converting it
 STRIPE = int(_flag("--stripe", E("STRIPE", 1)))
 STRIPE_ID = int(_flag("--id", E("STRIPE_ID", 0)))
 TAG = _flag("--tag", E("TAG", ""))
@@ -72,7 +50,6 @@ GLOBAL_PROGRESS = os.path.join(OUT, f".{PREFIX}.progress.json")
 
 
 def load_offset():
-    """Lines already converted, from the recorded offset. Zero when there is nothing recorded."""
     try:
         return int(json.load(open(PROGRESS))["seen"])
     except Exception:
@@ -80,11 +57,6 @@ def load_offset():
 
 
 def save_offset(seen, kept):
-    """Record progress, never less than is already recorded.
-
-    A connection that breaks during the skip phase leaves `seen` short of where the run really got
-    to, and writing that back would move the offset backwards on every reconnection.
-    """
     have = load_offset()
     if int(seen) < have:
         return
@@ -95,11 +67,6 @@ def save_offset(seen, kept):
 
 
 def _fnv(raw):
-    """FNV-1a over each row of a (n, k) byte array.
-
-    Fast on large blocks. For a single record the numpy call overhead dominates, so _fnv_one below
-    does that case in plain Python.
-    """
     h = np.zeros(len(raw), np.uint64)
     for c in range(raw.shape[1]):
         h = (h ^ raw[:, c].astype(np.uint64)) * np.uint64(0x100000001B3)
@@ -110,7 +77,6 @@ _M64 = (1 << 64) - 1
 
 
 def _fnv_one(b):
-    """The same hash over one bytes object, without numpy in the way."""
     h = 0
     for c in b:
         h = ((h ^ c) * 0x100000001B3) & _M64
@@ -121,10 +87,6 @@ KEYBYTES = 70          # the 64 piece ids, 4 castling flags and the first princi
 
 
 def existing_keys(out_dir, prefix):
-    """A sorted hash of every record already written under this prefix.
-
-    Read in blocks rather than mapped whole, to keep memory use low.
-    """
     hs = []
     for path in sorted(glob.glob(os.path.join(out_dir, f"{prefix}_*.bin"))):
         with open(path, "rb") as f:
@@ -144,12 +106,6 @@ def already_have(h, keys):
 
 @contextlib.contextmanager
 def open_source():
-    """The archive, from local disk if we can have it, otherwise straight off the network.
-
-    Downloading once is worth the 22 GB. The converter reads far slower than the link delivers, and
-    such a slow stream gets closed, with every break costing a re-skip. fetch resumes the download
-    itself with HTTP Range, which Lichess honours.
-    """
     if LOCAL:
         print(f"  fetching the archive to {LOCAL_PATH} (resumable, about 22 GB)", flush=True)
         p = fetch(URL, LOCAL_PATH)
@@ -172,17 +128,15 @@ def open_source():
 
 
 def mate_to_cp(m):
-    """A forced mate in n, as a centipawn number the record can hold."""
     return (32000 - abs(int(m)) * 10) * (1 if int(m) > 0 else -1)
 
 
 def convert(rec):
-    """One Lichess line to one packed record, or None if it is not usable."""
     evals = rec.get("evals") or []
     if not evals:
         return None
-    # Pick the deepest evaluation that has enough variations, not simply the deepest, since a position
-    # is often analysed once deep with a single line and again shallower with five.
+    # the deepest eval that has enough variations, not simply the deepest. a position is
+    # often analysed once deep with one line and again shallower with five
     usable = [e for e in evals if len(e.get("pvs") or []) >= MIN_PVS]
     if not usable:
         return None
@@ -203,15 +157,13 @@ def convert(rec):
         if not line:
             continue
         try:
-            # parse_uci rather than from_uci plus a legality test, since python-chess accepts the
-            # king-takes-rook castle e1h1 while legal_moves names it e1g1. parse_uci normalises the
-            # castle and raises on anything illegal, which the except below skips.
+            # parse_uci, not from_uci. python-chess accepts the king takes rook
+            # castle e1h1 while legal_moves names it e1g1, parse_uci normalises it
             mv = board.parse_uci(line[0])
             idx.append(move_to_idx(mv, flip))
         except Exception:
             continue
-        # Lichess scores are White's and the records are the side to move's. pack.batch_tensors fixes
-        # older records at load time, these are written the right way.
+        # lichess scores are whites, the records are the side to moves
         sc = int(pv["cp"]) if pv.get("cp") is not None else mate_to_cp(pv.get("mate", 1))
         cps.append(sc if board.turn == chess.WHITE else -sc)
     if len(idx) < MIN_PVS:
@@ -226,8 +178,6 @@ def convert(rec):
 
 
 class Sharder:
-    """Append-only shards of a fixed record count, so a kill costs at most one buffer."""
-
     def __init__(self, out, prefix, per_shard, tag=""):
         self.out, self.prefix, self.per, self.tag = out, prefix, per_shard, tag
         os.makedirs(out, exist_ok=True)
@@ -293,7 +243,6 @@ if __name__ == "__main__":
             pass
         print(f"worker {STRIPE_ID} of {STRIPE}, taking every {STRIPE}th line from {skip:,}",
               flush=True)
-    # striped workers take disjoint lines beyond everything converted, so the guard is not needed
     use_guard = GUARD and STRIPE == 1
     keys = existing_keys(OUT, PREFIX) if use_guard else np.zeros(0, np.uint64)
     scratch = np.zeros(1, DT)

@@ -1,19 +1,3 @@
-r"""
-train_engine trains ChessNet on the packed shards in bf16, resumably, while new data keeps arriving.
-
-  loader      packed records take 1.10ms per batch against 16.90ms for JSON, so the GPU is the bottleneck
-  precision   bf16 ran at 768 positions/s against 334 for fp32. FP8 (PRECISION=fp8) was slower at this
-              size because of torchao's scaling overhead
-  split       held out by position, not by line, so a repeated board always lands on the same side
-  live data   the loader re-maps its shards on a timer and picks up positions as they are written
-
-  python chess/train_engine.py [ITERS]
-  env: SOURCES=lz,lc     which corpora to train on, comma separated, or 'all'
-                         lz = Lichess deep Stockfish, gm = tournament labels,
-                         sp = self-play, lc = Leela
-       D=1024 LAYERS=16 BSZ=128 LR=1.2e-4 PRECISION=bf16 TAG=engine
-       VAL_EVERY=2000 MAX_HOURS=720 RESUME=1  SHARDS (default paths.under("shards"))
-"""
 import os, sys, json, time, math
 import torch
 import torch.nn.functional as F
@@ -25,14 +9,13 @@ import paths
 
 E = os.environ.get
 SHARDS = E("SHARDS", paths.under("shards"))
-# gm and sp are excluded by default. They were labelled at 5ms (about 1,900 nodes) against 25M
-# nodes for Lichess and 468 Leela visits, so mixing them in mostly adds label noise.
+# gm and sp were labelled at 5ms (about 1,900 nodes) against 25M nodes for
+# lichess and 468 leela visits, mixing them in mostly adds label noise
 SOURCES = None if E("SOURCES", "lz,lc").lower() == "all" else E("SOURCES", "lz,lc").split(",")
 D, LAYERS = int(E("D", 1024)), int(E("LAYERS", 16))
 NHEAD, FF_MULT = int(E("NHEAD", 16)), float(E("FF_MULT", 2.0))
 BSZ = int(E("BSZ", 128))
-# 3e-4 from the small runs diverged at this size. The learning rate should fall roughly with width,
-# and the warmup should be long enough for the optimiser moments to settle.
+# 3e-4 from the small runs diverged at this size
 LR = float(E("LR", 1.2e-4))
 TAG = E("TAG", "engine")
 VAL_EVERY = int(E("VAL_EVERY", 2000))
@@ -51,14 +34,10 @@ HIST = os.path.join(HERE, f"hist_{TAG}.json")
 
 
 def lr_at(it):
-    """Warmup then constant. A decay tied to a step budget can stop progress and look like convergence."""
     return LR * min(1.0, (it + 1) / WARMUP)
 
 
 def losses(out, pol, val, mat, king, pawns, mob, bish, aux):
-    """aux is 1 where the source really had the positional features and 0 where they were filled
-    with zeros. Leela's format carries no king safety or pawn structure, so training those heads on
-    its records teaches that they are always zero on half the corpus."""
     lp = -(pol * F.log_softmax(out["policy"].float(), -1)).sum(-1).mean()
     lv = F.binary_cross_entropy_with_logits(out["value"].float(), val)
     w = aux.view(-1, 1)
@@ -158,7 +137,8 @@ if __name__ == "__main__":
         opt.zero_grad()
         loss.backward()
         gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
-        # A divergence shows in the gradient norm long before the loss. Skipping a spike costs one batch.
+        # a divergence shows in the gradient norm long
+        # before the loss. skipping a spike costs one batch
         if not math.isfinite(gn) or gn > 50.0:
             skipped += 1
             opt.zero_grad()

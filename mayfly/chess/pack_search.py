@@ -1,21 +1,3 @@
-r"""MayFly's own search targets as action-value shards (st_*), for training on the search's values.
-
-The record is pack_selfplay.py's (pack_av's 40 bytes, the position, one move and a win probability for the side
-to move), holding the search's value for each move it searched (qa, mapped from [-1, 1] to [0, 1]), what the
-tree believed after its visits. The trainer reads them as one more slice of the action-value batch (train_av.py
-ST_SHARE).
-
-What is kept, and the settings to tune.
-  a move     only with at least max(MIN_VISITS, MIN_SHARE x the position's visits) visits, since a move seen a
-             few times has the mean of a few leaf values
-  a position at most DEDUP_MAX times, since games often start from the initial position and openings repeat
-  visits     MIN_TOTAL skips positions searched with fewer visits in all
-  outcomes   OUTCOMES=1 adds pack_selfplay's flagged game-result record (bit 3). Off, because train_av has no
-             reader for that bit and would train it as an action value
-
-  python chess/pack_search.py "<data>/selfplay/targets_lap*.jsonl;<other>/targets.jsonl.gz" OUT_DIR
-  env: MIN_VISITS=8  MIN_SHARE=0.02  DEDUP_MAX=2  MIN_TOTAL=0  OUTCOMES=0  SHARD_MB=256  PREFIX=st
-"""
 import glob
 import gzip
 import hashlib

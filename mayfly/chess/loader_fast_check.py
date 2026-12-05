@@ -1,12 +1,3 @@
-r"""loader_fast_check checks that LOADER_PIN and LEGAL_WORKER change nothing the trainer is fed.
-
-Every training loader train_av builds for a run is made twice on one seed, as today and with both settings on, and
-N batches of each are compared tensor by tensor (dtype, shape, every byte), with the shard reads behind them. The
-legality worker is checked against pack.legal_mask on rows from every policy source and from the frozen validation
-set (an array saved under an older record). Then each side's batch statistics, which agree when the bytes do.
-
-  python loader_fast_check.py ENV_JSON [N] [VAL_NPY]     ENV_JSON: a run's env (main_env.json, autostart.json)
-"""
 import hashlib
 import json
 import os
@@ -40,7 +31,6 @@ sources = None if env.get("SOURCES", "lz,lc").lower() == "all" else env.get("SOU
 SEED = 12345
 dev = "cuda"
 
-# the training loaders exactly as train_av's main builds them, on fixed seeds and no refresh
 specs = {"av": (AVLoader, dict(batch=AV - sum(rows.values()), seed=SEED))}
 thin = {"DP": int(env.get("DP_THIN", 32)), "LV": int(env.get("LV_THIN", 8)), "FS": int(env.get("FS_THIN", 8)),
         "DH": int(env.get("DH_THIN", 4)), "ST": int(env.get("ST_THIN", 4))}
@@ -85,8 +75,7 @@ def stop(ld):
 
 
 def stats(name, b):
-    """A batch's statistics: what the step sees from it."""
-    if len(b) == 6:                                   # action values: ids, cast, hm, ep, mv, q
+    if len(b) == 6:                                   # action values are ids, cast, hm, ep, mv, q
         return {"q": b[5].double().mean().item(), "mv": b[4].double().mean().item(),
                 "hm_unknown": (b[2] == 101).double().mean().item(), "ep": (b[3] > 0).double().mean().item(),
                 "pieces": (b[0] > 0).double().sum(1).mean().item()}
@@ -143,7 +132,6 @@ for name, (cls, kw) in specs.items():
     print(f"      fast  {json.dumps({k: round(v, 6) for k, v in sb.items()})}", flush=True)
     ok &= same == N and ra[:m] == rb[:m]
 
-# the worker against legal_mask on rows from each policy source and the frozen validation set
 w = LegalWorker("check")
 sets = []
 for src in (["lz"], ["lc"], ["sv"]):

@@ -1,13 +1,3 @@
-"""Append label shards shipped from other labelling machines to the training corpus, each exactly once.
-
-local_label.py copies each shard into incoming_rows under a unique name, <machine>_<generation>_<file>, and
-runs this. Each new file is checked for whole 40-byte rows and piece ids and move indices in range (a torn file
-with bad move indices crashes the trainer with a device-side assert), then appended to dp_<machine>NNNN.bin
-through pack_av's ShardWriter. Appended names are recorded, so a shard sent twice goes in once. Processed files
-move to incoming_rows/done, rejected ones to incoming_rows/rejected. Nothing is deleted.
-
-    python append_rows.py        env IN (incoming folder), OUT (shard folder)
-"""
 import glob
 import os
 import sys
@@ -17,7 +7,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from moves import N_MOVES          # 4,162, which is 4,096 from-to pairs and 66 underpromotions
+from moves import N_MOVES
 from pack_av import DT_AV, REC_AV, ShardWriter
 import paths
 
@@ -30,7 +20,6 @@ MACHINES = ("lap", "lapc", "sp")          # machine tags that local_label.py put
 
 
 def bad(data):
-    """Why these bytes are not whole, sane dp rows, or None."""
     if not data or len(data) % REC_AV:
         return f"{len(data)} bytes is not a whole number of {REC_AV}-byte rows"
     rows = np.frombuffer(data, DT_AV)
@@ -66,8 +55,8 @@ def main():
                     print(f"rejected {name}: {why}", flush=True)
                     os.replace(p, os.path.join(IN, "rejected", name))
                     continue
-                # A "_dh_" shard holds deeper second labels of MayFly's mistakes (deep_label.py HARD=1). It goes
-                # to its own dh_<machine> series, which the trainer does not read. Everything else goes to dp_.
+                # a _dh_ shard holds deeper second labels of mayflys mistakes.
+                # it goes to its own series, which the trainer doesnt read
                 prefix = "dh" if "_dh_" in name else "dp"
                 sw = ShardWriter(OUT, prefix, 4_000_000, tag=machine)
                 sw.write_raw(data)

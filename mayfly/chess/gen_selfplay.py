@@ -1,21 +1,3 @@
-"""Generate positions and labels with Stockfish self-play into packed records (sp shards).
-
-Human games give far fewer positions than a large model wants, so positions are made. Each position
-gets one 30 ms MultiPV 5 search, used both as the label and to choose the move, so generation costs
-the same as labelling. Variety comes from four things.
-    seeding    most games start from a random real position from the human corpus
-    sampling   the move is drawn from the top five weighted by exp(cp / T)
-    schedule   T starts high and decays, so openings diverge and endgames are played properly
-    breadth    OPEN_RANDOM of games open from the start position with every legal move considered,
-               weighted by its evaluation, so rare but sound openings are covered too
-Sampling never picks a move more than MAX_LOSS centipawns below the best, so variety never comes from
-blunders.
-
-    python chess/gen_selfplay.py [TARGET] [MOVETIME] [WORKERS]
-    python chess/gen_selfplay.py 5000000000 0.030 24
-    env OUT (shard folder), SEEDS=twic, T_HI=120, T_LO=15, T_PLIES=24, MAX_LOSS=90,
-        MAX_PLIES=200, STRIDE=1, PREFIX=sp, WID_OFFSET=0
-"""
 import os, sys, glob, time, random
 import numpy as np
 import chess, chess.engine, chess.pgn
@@ -35,22 +17,19 @@ MAX_LOSS = int(E("MAX_LOSS", 90))        # never sample a move this far below th
 MAX_PLIES = int(E("MAX_PLIES", 200))
 STRIDE = int(E("STRIDE", 1))
 SEED_SKIP = int(E("SEED_SKIP", 6))       # plies into a real game to start from, at least
-# Real games follow popularity, so a model seeded only from them never sees rare first moves. This
-# fraction of games starts from the initial position and spreads its first few plies widely.
+# real games follow popularity, so a model seeded only from them never sees rare first moves
 OPEN_RANDOM = float(E("OPEN_RANDOM", 0.15))
 OPEN_PLIES = int(E("OPEN_PLIES", 2))
-# The wide opening is not uniform. It looks at every legal move and samples weighted by Stockfish's
-# evaluation, with a temperature wide enough that an offbeat opening still gets real coverage.
+# not uniform. sampled by stockfishs eval with a temperature
+# wide enough that an offbeat opening still gets real coverage
 OPEN_T = float(E("OPEN_T", 160))
 OPEN_LOSS = int(E("OPEN_LOSS", 300))
 OPEN_MULTIPV = int(E("OPEN_MULTIPV", 20))
 SF = E("SF") or open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
-# When several machines generate into one corpus, PREFIX keeps shard names apart and WID_OFFSET gives
-# workers distinct random seeds.
+# PREFIX keeps shard names apart when several machines generate
+# into one corpus, WID_OFFSET gives workers distinct seeds
 PREFIX = E("PREFIX", "sp")
 WID_OFFSET = int(E("WID_OFFSET", 0))
-# argv is parsed at import time, so only numeric arguments are taken, and a script that imports
-# this module for its helpers does not crash on its own arguments
 def _num(v):
     try:
         float(v); return True
@@ -63,7 +42,6 @@ WORKERS = int(A[2]) if len(A) > 2 else 24
 
 
 def temperature(ply):
-    """High early so openings diverge, low later so the chess stays real."""
     if ply >= T_PLIES:
         return T_LO
     f = ply / max(T_PLIES, 1)
@@ -71,11 +49,6 @@ def temperature(ply):
 
 
 def pick(moves, cps, ply, rng, t=None, cap=None):
-    """Sample among the moves, weighted by evaluation, never below the cap.
-
-    A good line gets traffic in proportion to how good it is and a losing one gets none. Passing t
-    and cap overrides the ply schedule, which the wide opening uses to spread further.
-    """
     cap = MAX_LOSS if cap is None else cap
     best = max(cps)
     ok = [i for i, c in enumerate(cps) if best - c <= cap]
@@ -93,7 +66,6 @@ def pick(moves, cps, ply, rng, t=None, cap=None):
 
 
 def seed_positions(files, rng, want=4000):
-    """Real positions to start games from, so the opening distribution is human."""
     out = []
     for fp in files:
         try:
@@ -163,9 +135,8 @@ def worker(wid, files, quota):
                         info = eng.analyse(board, chess.engine.Limit(time=MOVETIME),
                                            multipv=OPEN_MULTIPV if random_open else 5)
                     except Exception:
-                        # Restart a dead Stockfish. If it will not start, or fails three times running
-                        # with no record in between, the worker stops the normal way, writing its
-                        # buffered records first.
+                        # restart a dead stockfish. three failures running with no record in
+                        # between and the worker stops, writing its buffered records first
                         strikes = strikes + 1 if n == n_seen else 1
                         n_seen = n
                         try:
@@ -197,8 +168,8 @@ def worker(wid, files, quota):
                         idx.append(move_to_idx(pv["pv"][0], flip))
                     if not mvs:
                         break
-                    # A wide-opening position is still recorded with its true label, only the move
-                    # played differs. Ply zero is skipped, since the start position is always the same.
+                    # a wide opening position is still recorded with
+                    # its true label, only the move played differs
 
                     if ply % STRIDE == 0 and not (random_open and ply == 0):
                         encode_record(ids, cast, idx, cps, cps[0], features(board, flip),

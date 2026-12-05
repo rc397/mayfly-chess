@@ -1,13 +1,3 @@
-"""
-watchdog brings the tropical sweep pipeline back up after a reboot.
-
-The trainer resumes from its own checkpoint and full_sweep.py relaunches it if it dies, but a reboot takes
-the parent processes with it. This script looks at what is running, starts only what is missing, and exits
-at once when the pipeline has finished. It is safe to run every few minutes, at boot, or twice at once.
-
-  python chess/watchdog.py          check once and start anything missing
-  python chess/watchdog.py --dry    say what it would do and change nothing
-"""
 import os, sys, json, time, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,7 +7,6 @@ BSZ, D, L = "128", "256", "4"
 
 
 def running():
-    """Command lines of every live python process, lowercased."""
     ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' } "
           "| ForEach-Object { $_.CommandLine }")
     try:

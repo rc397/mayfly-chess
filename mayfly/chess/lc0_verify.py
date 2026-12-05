@@ -1,18 +1,3 @@
-r"""Check that lc0_convert really reads a Leela run's archives.
-
-lc0_convert slices the decompressed stream at V6_SIZE = 8356 bytes. A run with another record size
-would be misread without any error, so this measures two rates on one archive.
-
-  board rate    fraction of records that decode to a board with exactly one king a side
-  legal rate    of those, fraction whose top policy move is legal on the decoded board
-
-A stride mismatch collapses the board rate. A plane order or policy index mismatch leaves the board
-rate high and collapses the legal rate (mirrored ranks once gave 24 percent). A known good run such
-as test80 scores about 99 percent. A local .tar path skips the download.
-
-  python chess/lc0_verify.py <run or .tar> [SAMPLE]
-  env: RAW=<data>/lc0_raw
-"""
 import os, sys, re, glob, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
@@ -36,8 +21,8 @@ if __name__ == "__main__":
     from chess_net import board_to_ids
 
     os.makedirs(RAW, exist_ok=True)
-    # A local path skips the download. Check a known good run first, so a low score elsewhere can
-    # be trusted to be the run and not the verifier.
+    # check a known good run first, so a low score elsewhere
+    # can be trusted to be the run and not the verifier
     if os.path.exists(RUN) and RUN.endswith(".tar"):
         dest = RUN
         print(f"  local archive: {os.path.basename(dest)}", flush=True)
@@ -49,7 +34,6 @@ if __name__ == "__main__":
         tars = sorted(set(re.findall(r'href="([^"]+\.tar)"', idx)))
         if not tars:
             raise SystemExit(f"no archives listed for {RUN}")
-        # The newest archive, from the network whose policy would be learned.
         name = tars[-1]
         url = name if name.startswith("http") else f"{BASE}/{RUN}/{name}"
         dest = os.path.join(RAW, os.path.basename(name))
@@ -58,8 +42,8 @@ if __name__ == "__main__":
             fetch(url, dest)
     print(f"  {os.path.basename(dest)}  {os.path.getsize(dest)/1e9:.2f} GB", flush=True)
 
-    # Decoded ids to a python-chess board. The ids are already in the side to move's frame, so
-    # they go on an empty board with white to move.
+    # the ids are already in the side to moves frame, so
+    # they go on an empty board with white to move
     SYM = {1: chess.PAWN, 2: chess.KNIGHT, 3: chess.BISHOP, 4: chess.ROOK,
            5: chess.QUEEN, 6: chess.KING}
 
@@ -77,8 +61,8 @@ if __name__ == "__main__":
         b.clear_stack()
         return b
 
-    # Decoded here rather than through read_record, which maps to MayFly's move index. The test
-    # checks Leela's own move against Leela's own board.
+    # decoded here, not through read_record which maps to mayflys move
+    # index. this checks leelas own move against leelas own board
     seen = boards = legal = 0
     t0 = time.time()
     for buf in records_in(dest):

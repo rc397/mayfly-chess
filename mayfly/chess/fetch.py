@@ -15,7 +15,7 @@ import requests
 E = os.environ.get
 RETRIES = int(E("RETRIES", 8))
 CHUNK = int(E("CHUNK", 8 << 20))
-# A bandwidth cap, since parallel downloads can saturate a shared connection. Zero means no limit.
+# parallel downloads can saturate a shared connection. zero means no limit
 MAX_MBPS = float(E("MAX_MBPS", 0))
 
 
@@ -33,8 +33,8 @@ def load_manifest(d):
         return {}
 
 
-# Several files can download at once, and updating the manifest is a read, a change and a write, so
-# without a lock two workers finishing together could lose one entry.
+# updating the manifest is read, change, write, so without a
+# lock two workers finishing together could lose an entry
 _MANIFEST_LOCK = threading.Lock()
 
 
@@ -61,7 +61,6 @@ def remote_size(url, timeout=60):
 
 
 def fetch(url, dest, expect=None, quiet=False):
-    """Download one file, resuming a .part if present. Returns the final path or None."""
     d = os.path.dirname(dest) or "."
     os.makedirs(d, exist_ok=True)
     name = os.path.basename(dest)
@@ -127,12 +126,6 @@ def fetch(url, dest, expect=None, quiet=False):
 
 
 def fetch_all(urls, out_dir, on_done=None):
-    """Fetch a list in order, skipping what the manifest already has.
-
-    on_done(path) runs after each file, so a pipeline can convert and delete each archive before
-    the next one arrives.
-
-    """
     os.makedirs(out_dir, exist_ok=True)
     man = load_manifest(out_dir)
     done = ok = 0

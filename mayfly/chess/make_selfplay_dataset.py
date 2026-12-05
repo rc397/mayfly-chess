@@ -1,16 +1,3 @@
-r"""Build the private Kaggle dataset <KAGGLE_USER>/mayfly-selfplay that kaggle_selfplay.py runs from.
-
-Run it where the weights, the corpus shards and the Kaggle token are. Everything goes into one flat
-folder, since a dataset keeps no subfolders. That is the self-play code, the native helpers' C
-sources, the weights as chessnet_jax's npz (float32 with the config inside, so a TPU host needs no
-torch), versions.json with the sealed search, and corpus_starts.txt, STARTS positions drawn the way
-selfplay.random_corpus_board draws them. --upload then creates or versions the dataset.
-
-  python chess/make_selfplay_dataset.py [--upload]
-  env: KAGGLE_USER=<name>  SP_DATASET_DIR=<data>/kaggle/sp_dataset  SP_VERSION=mayfly_v6.pt
-       SP_CKPT (default: that version in <data>/versions)
-       STARTS=30000
-"""
 import json
 import os
 import random
@@ -26,7 +13,7 @@ import paths  # noqa: E402
 E = os.environ.get
 OUT = E("SP_DATASET_DIR", paths.under("kaggle", "sp_dataset"))
 VDIR = E("VERSION_DIR", paths.under("versions"))
-VERSION = E("SP_VERSION", "mayfly_v6.1.pt")      # the version that plays; written to sp_version.json
+VERSION = E("SP_VERSION", "mayfly_v6.1.pt")      # the version that plays
 CKPT = E("SP_CKPT", os.path.join(VDIR, VERSION))
 CODE = ["selfplay_remote.py", "selfplay.py", "mcts.py", "chess_net.py", "chessnet_jax.py", "encode.py", "moves.py",
         "lc0_moves.py", "book.py", "kaggle_selfplay.py", "tpu_bench.py", "paths.py", "mcts_cpp.py"]

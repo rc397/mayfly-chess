@@ -1,20 +1,3 @@
-r"""Rated Lichess puzzles, and the puzzle rating a version solves them at.
-
-A version plays a spread of rated puzzles from the Lichess puzzle database (database.lichess.org, CC0).
-Its rating is the maximum likelihood fit of Lichess's expected score, 1 / (1 + 10^((puzzle - rating) / 400))
-a puzzle, to the puzzles it solved, with a standard error from the same curve.
-
-  python chess/lichess_puzzles.py build [N]       writes lichess_puzzles.json, N puzzles (default 20) in each
-                                                  100-point band from 600 to 3200, env DB=<the .csv.zst>
-  python chess/lichess_puzzles.py build_top [N]   N extra puzzles rated 3,000 or more
-  python chess/lichess_puzzles.py score [VISITS]  env VERSION=mayfly_v5.pt [BASE=mayfly_v5.pt]
-                                                  VISITS 0 is the bare network
-
-Only settled puzzles are drawn (rating deviation at most 100, at least 100 plays, popularity 50 or more).
-Stricter filters leave almost nothing rated 2,800 or more. A puzzle is solved when each of its moves is found
-in turn, with the puzzle's own replies, or when a mate in one is played instead, which Lichess also accepts.
-Every move is a fresh search. A score run appends one row to puzzle_results.jsonl.
-"""
 import csv
 import io
 import json
@@ -40,7 +23,6 @@ MAX_RD, MIN_PLAYS, MIN_POP = 100, 100, 50
 
 
 def build(per_band):
-    """Reservoir-sample per_band settled puzzles from every band, in one pass over the database."""
     import zstandard
     rng = random.Random(20261008)
     bands = {b: [] for b in range(LO, HI, BAND)}
@@ -79,9 +61,6 @@ def build(per_band):
 
 
 def build_top(n, path=None):
-    """n extra puzzles rated 3,000 or more, which the main set has few of.
-
-    Deviation at most 120 and 50 plays, since only about 1,150 that high exist."""
     import zstandard
     rng = random.Random(20261009)
     pool = []
@@ -106,8 +85,6 @@ def build_top(n, path=None):
 
 
 def fit(results):
-    """The maximum-likelihood rating for [(puzzle rating, solved)], its standard error, and whether it is a bound
-    (everything solved, or nothing)."""
     k = sum(s for _, s in results)
     expect = lambda r: sum(1.0 / (1.0 + 10 ** ((p - r) / 400.0)) for p, _ in results)
     if k == 0 or k == len(results):

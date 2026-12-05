@@ -1,11 +1,3 @@
-"""Download defensive and classical masters' games (pgnmentor.com per-player PGNs), and optionally
-one chess.com account's games, as raw PGNs for an experimental human-style head. Network and light
-CPU only. Parsing into training records is a separate step (parse_gm.py).
-
-  python chess/pull_gm_games.py
-  env: CHESSCOM_USER=<chess.com account to fetch, optional>
-Output: chess/gm_pgn/*.pgn
-"""
 import os, sys, json, time, urllib.request, zipfile, io
 HERE = os.path.dirname(os.path.abspath(__file__))
 GM_DIR = os.path.join(HERE, "gm_pgn"); os.makedirs(GM_DIR, exist_ok=True)

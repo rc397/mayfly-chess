@@ -1,16 +1,3 @@
-"""Label tournament positions from TWIC with Stockfish straight into packed 112-byte records (gm shards).
-
-Packed records are about a third the size of JSONL and skip the JSON parse and board rebuild at
-training time. 30 ms a position was chosen because Stockfish at 5 ms measured 424 Elo weaker than at
-50 ms, while at 30 ms it was only 123 Elo weaker, above where the data can take the model.
-
-Each worker keeps its own Stockfish and shard, appends, and counts existing records on start, so a
-kill and restart loses at most one record.
-
-    python chess/gen_packed.py [TARGET] [MOVETIME] [WORKERS]
-    python chess/gen_packed.py 5000000000 0.030 24
-    env SRC=twic, OUT (shard folder), MIN_ELO=2200, SKIP_PLIES=8, STRIDE=2, SF (Stockfish path)
-"""
 import os, sys, glob, time, random
 import numpy as np
 import chess, chess.engine, chess.pgn
@@ -27,8 +14,8 @@ MIN_ELO = int(E("MIN_ELO", 2200))
 SKIP_PLIES = int(E("SKIP_PLIES", 8))
 STRIDE = int(E("STRIDE", 2))
 SF = E("SF") or open(os.path.join(HERE, "stockfish_path.txt")).read().strip()
-# argv is parsed at import time, so only numeric arguments are taken, and a script that imports
-# this module for its helpers does not crash on its own arguments
+# argv is parsed at import, so only numeric arguments are taken and a script
+# importing this for its helpers doesnt crash on its own arguments
 def _num(v):
     try:
         float(v); return True
@@ -46,7 +33,6 @@ PV = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEE
 
 
 def features(board, flip):
-    """Positional features, already swapped to the side-to-move view so training never flips."""
     def material(c):
         return sum(PV[p.piece_type] for p in board.piece_map().values()
                    if p.color == c and p.piece_type != chess.KING)
@@ -129,8 +115,8 @@ def worker(wid, files, quota):
                                 break
                             if ply >= SKIP_PLIES and ply % STRIDE == 0 and not board.is_game_over():
                                 try:
-                                    # no game= argument, so the hash table stays warm across a game,
-                                    # which is several times faster and slightly deeper
+                                    # no game= argument, so the hash table stays warm across
+                                    # a game. several times faster and slightly deeper
 
                                     info = eng.analyse(board, chess.engine.Limit(time=MOVETIME),
                                                        multipv=5)

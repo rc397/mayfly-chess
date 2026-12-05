@@ -30,9 +30,7 @@ OURS = ("gen_selfplay", "gen_packed", "gen_gm_rich", "train_chess_long", "train_
         "dlqueue", "autostart", "supervise", "syzygy", "analyse",
         "selfplay", "deep_label", "lz_parallel", "curve")
 
-# Created is the creation time as a Windows file time (100 ns ticks, UTC), an exact integer with no
-# time zone or daylight saving, which the parent check compares. A process with no creation time
-# (the idle process) gets null and is never judged by it.
+# Created is a windows file time, an exact integer with no time zone or daylight saving
 _SELECT = (" | Select-Object ProcessId,ParentProcessId,Name,CommandLine,"
            "@{n='Created';e={ if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { $null } }}"
            " | ConvertTo-Json -Compress")
@@ -41,7 +39,6 @@ PS_ALL = "Get-CimInstance Win32_Process" + _SELECT
 
 
 def _flagged(cl, name):
-    """The value after a named flag on a command line, for telling stripes of one job apart."""
     bits = cl.split()
     try:
         return bits[bits.index(name) + 1]
@@ -50,9 +47,6 @@ def _flagged(cl, name):
 
 
 def snapshot(everything=False):
-    """Python processes, or with everything=True every process on the machine.
-
-    Collect a tree from the full snapshot before killing it."""
     out = subprocess.run(["powershell", "-NoProfile", "-Command", PS_ALL if everything else PS],
                          capture_output=True, text=True, timeout=90).stdout.strip()
     if not out:
@@ -71,13 +65,6 @@ def label(cl):
 
 
 def descendants(procs, root):
-    """Every process under root, deepest first, so children die before their parent.
-
-    A child is followed only if it is no older than the process it names as its parent (see the
-    top of this file). The same check keeps the walk finite, since with recycled ids two processes
-    can name each other as parent. A root missing from the snapshot has already gone, and whatever
-    still names its id is not provably its child, so it has no tree here.
-    """
     born = {p["ProcessId"]: p.get("Created") for p in procs}
     if root not in born:
         return []
@@ -95,12 +82,10 @@ def descendants(procs, root):
             seen.add(c)
             out.append(c)
             stack.append(c)
-    return out[::-1]                      # reversed pre-order: every process after its descendants
+    return out[::-1]                      # reversed pre-order, every process after its descendants
 
 
 def orphaned(p, by_pid):
-    """A worker whose parent is gone, including when the parent's id now belongs to a newer
-    process."""
     par = by_pid.get(p["ParentProcessId"])
     if par is None:
         return True
@@ -134,8 +119,8 @@ def cmd_status():
 
 
 def cmd_stop(name):
-    # Every process, not python only. The roots are python jobs found by name, but the tree under
-    # them runs through Stockfish and anything else they started.
+    # every process, not python only. the tree under the roots
+    # runs through stockfish and anything else they started
     procs = snapshot(everything=True)
     roots = [p["ProcessId"] for p in procs if (p.get("Name") or "").lower().startswith("python")
              and name in (p["CommandLine"] or "") and "spawn_main" not in (p["CommandLine"] or "")]
@@ -150,7 +135,7 @@ def cmd_stop(name):
     print(f"stopping {name}: {len(roots)} parent(s), {kids} worker(s)")
     kill(victims)
     time.sleep(4)
-    # Still alive means the same id and the same creation time, since a recycled id is another process.
+    # still alive means the same id and the same creation time, a recycled id is another process
     was = {p["ProcessId"]: p.get("Created") for p in procs}
     left = [p for p in snapshot(everything=True)
             if p["ProcessId"] in set(victims) and p.get("Created") == was.get(p["ProcessId"])]
@@ -167,7 +152,6 @@ def cmd_orphans():
 
 
 def stop_task():
-    """Stop the logon task that keeps the supervisor alive, so stop-all means stop."""
     r = subprocess.run(["powershell", "-NoProfile", "-Command",
                         f"Stop-ScheduledTask -TaskName {TASK} -ErrorAction Stop; 'stopped'"],
                        capture_output=True, text=True, timeout=90)

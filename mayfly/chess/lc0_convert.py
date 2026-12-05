@@ -1,21 +1,3 @@
-r"""
-Read Leela v6 training records and write them in MayFly's packed format.
-
-A v6 record is 8,356 bytes, so only the 112-byte packed form is practical at billions of positions.
-
-Two things can go wrong silently. Leela stores 104 bitboards, and the first 12 are the current
-board (our pawn, knight, bishop, rook, queen, king, then theirs), already from the side to move's
-view, so nothing is flipped here. A wrong plane order gives legal looking but wrong boards, so
-decode_planes is checked against a hand-encoded position below. The 1858 policy probabilities
-follow Leela's fixed move list, which chess/lc0_moves.py generates.
-
-These targets are Leela's visit distributions, not Stockfish evaluations. They are turned into
-pseudo centipawns only to fit the record, and the softmax in batch_tensors recovers the visit
-distribution. Mixing them with Stockfish data means training on two teachers.
-
-  python chess/lc0_convert.py <tar file or directory> [MAX]
-  env: OUT=<data>/shards  PREFIX=lc  SHARD=4000000  MIN_VISITS=100  TAG=
-"""
 import os, sys, glob, gzip, io, tarfile, struct, time
 import numpy as np
 import chess
@@ -28,9 +10,8 @@ import paths
 E = os.environ.get
 OUT = E("OUT", paths.under("shards"))
 PREFIX = E("PREFIX", "lc")
-# A shard tag namespaces this process's output. Sharder writes {prefix}_{tag}{index:03d}.bin and
-# resumes from that tag's own sequence, so several converters can share one directory without a
-# lock. lc0_pool uses it.
+# a shard tag namespaces this processes output, so several
+# converters can share one directory without a lock
 TAG = E("TAG", "")
 SHARD = int(E("SHARD", 4_000_000))
 MIN_VISITS = int(E("MIN_VISITS", 100))
@@ -48,8 +29,7 @@ OFF_STM = OFF_CAST + 4
 OFF_RULE50 = OFF_STM + 1
 OFF_INVARIANCE = OFF_RULE50 + 1
 OFF_BESTQ = OFF_INVARIANCE + 2 + 4         # dummy, then root_q, then best_q
-# Then root_d, best_d, root_m, best_m and plies_left, the real number of plies to the end of the
-# game, which is the moves-left head's label. It falls by one from record to record within a game.
+# then root_d, best_d, root_m, best_m and plies_left, the moves left heads label
 OFF_PLIES = OFF_BESTQ + 20
 OFF_VISITS = 8356 - 4 - 4 - 4               # visits, then played_idx/best_idx, policy_kld, reserved
 
@@ -61,10 +41,9 @@ for i, uci in enumerate(policy_index):
         pass
 
 
-# Two Leela move names need the board to read. A plain seventh to eighth rank pawn move is Leela's
-# knight promotion (its list has d7d8, d7d8q, d7d8r, d7d8b and no d7d8n), while move_to_idx would read
-# it as a queen promotion. Castling is written king takes rook (e1h1, e1a1), where python-chess and
-# the search use e1g1 and e1c1.
+# two leela move names need the board to read. a plain seventh to eighth
+# rank pawn move is leelas knight promotion (its list has d7d8, d7d8q,
+# d7d8r, d7d8b and no d7d8n). castling is king takes rook, e1h1 and e1a1
 _KNIGHT_PROMO, _CASTLE = {}, {}
 for _i, _u in enumerate(policy_index):
     if len(_u) == 4 and _u[1] == "7" and _u[3] == "8":
@@ -75,7 +54,6 @@ for _i, _u in enumerate(policy_index):
 
 
 def lc0_move_idx(i, ids):
-    """Leela policy index i as MayFly's move index, reading the board where the name is ambiguous."""
     if i in _KNIGHT_PROMO and ids[chess.parse_square(policy_index[i][:2])] == 1:      # our pawn
         return _KNIGHT_PROMO[i]
     if i in _CASTLE and ids[chess.E1] == 6:                                            # our king
@@ -83,9 +61,8 @@ def lc0_move_idx(i, ids):
     return int(MOVE_IDX[i])
 
 
-# trainingdata.cc writes every plane through ReverseBitsInBytes, which mirrors each rank. Undoing it
-# takes legal decoded policy moves from about 10 percent to 99.8 percent. The format documentation
-# does not mention it.
+# trainingdata.cc writes every plane through ReverseBitsInBytes, which mirrors each rank. undoing it
+# takes legal decoded policy moves from about 10 percent to 99.8. the format docs dont mention it
 _REV = np.array([int(f"{b:08b}"[::-1], 2) for b in range(256)], np.uint8)
 
 
@@ -95,12 +72,6 @@ def _unreverse(v):
 
 
 def decode_planes(planes):
-    """The 12 current-position piece planes to MayFly's 64 piece ids.
-
-    planes[0:6]  our pawn, knight, bishop, rook, queen, king
-    planes[6:12] theirs, same order
-    Ids follow chess_net: 1..6 mine, 7..12 theirs, which is exactly this order.
-    """
     ids = np.zeros(64, np.uint8)
     for p in range(12):
         bb = _unreverse(planes[p])
@@ -112,22 +83,21 @@ def decode_planes(planes):
 
 
 def read_record(buf):
-    """One v6 record to the arguments encode_record wants, or None if unusable."""
     if len(buf) < V6_SIZE:
         return None
     probs = np.frombuffer(buf, np.float32, 1858, OFF_PROBS)
     planes = np.frombuffer(buf, "<u8", 104, OFF_PLANES)
     cast = np.frombuffer(buf, np.uint8, 4, OFF_CAST)
     best_q = struct.unpack_from("<f", buf, OFF_BESTQ)[0]
-    # A few records have a non-finite Q. Drop the record, not the whole archive.
+    # a few records have a non-finite Q. drop the record, not the whole archive
     if not np.isfinite(best_q):
         return None
-    # A search of a handful of visits is mostly its prior. The visit count is the uint32 16 bytes
-    # from the end. OFF_VISITS above points at played_idx, four bytes later, so it is not used here.
+    # a search of a handful of visits is mostly its prior.
+    # the visit count is the uint32 16 bytes from the end
     if struct.unpack_from("<I", buf, V6_SIZE - 16)[0] < MIN_VISITS:
         return None
-    # Leela carries the fifty move counter but not the en passant square in any readable form, so that
-    # stays marked unknown rather than guessed.
+    # leela carries the fifty move counter but not the ep square
+    # in any readable form, so that stays unknown, not guessed
     rule50 = int(buf[OFF_RULE50])
 
     ids = decode_planes(planes)
@@ -139,10 +109,10 @@ def read_record(buf):
         return None
     top = good[np.argsort(-probs[good])[:PV_TAKE]]
     if not np.all(np.isfinite(probs[top])):
-        return None                                  # same reasoning, for the visit shares
+        return None
     idx = [lc0_move_idx(int(i), ids) for i in top]
-    # visit share to a pseudo centipawn, monotone in probability, so the softmax over cp5 in
-    # batch_tensors reproduces an ordering faithful to Leela's visit distribution
+    # visit share to a pseudo centipawn, monotone in
+    # probability, so the softmax over cp5 keeps leelas ordering
     p = probs[top].astype(np.float64)
     p = np.clip(p / max(p.sum(), 1e-9), 1e-6, 1.0)
     cps = np.clip(np.log(p / p[0]) * 100.0, -32000, 32000).astype(int).tolist()
@@ -172,9 +142,6 @@ _HOME_RANK = [4, 2, 3, 5, 6, 3, 2, 4]           # rook, knight, bishop, queen, k
 
 
 def frc_start(first):
-    """True when a game's first record is a Fischer Random start: every piece home, the pawns unmoved and a
-    back rank other than chess's own. Lc0's BT4 datasets mix such games in with ordinary ones, and their
-    castling does not match our move generator."""
     ids = decode_planes(np.frombuffer(first, "<u8", 104, OFF_PLANES))
     ours, theirs = [int(v) for v in ids[0:8]], [int(v) - 6 if v else 0 for v in ids[56:64]]
     full = (all(1 <= v <= 6 for v in ours) and all(v == 1 for v in ids[8:16])
@@ -183,8 +150,7 @@ def frc_start(first):
 
 
 def records_in(tar_path):
-    """Every v6 record inside a training tar, whose members are gzipped chunks."""
-    # A partly downloaded archive ends mid-member. Stop cleanly there and keep what was read.
+    # a partly downloaded archive ends mid-member. stop cleanly there and keep what was read
     try:
         tf = tarfile.open(tar_path, "r")
     except Exception:
@@ -199,14 +165,13 @@ def records_in(tar_path):
                     continue
                 raw = f.read()
             except Exception:
-                break                      # truncated member, archive ends here
+                break
             if m.name.endswith(".gz"):
                 try:
                     raw = gzip.decompress(raw)
                 except Exception:
                     continue
-            # V7 records (Lc0's BT4 datasets) are the V6 record plus 40 bytes at the end, so the stride
-            # changes and the first 8,356 bytes read as before
+            # V7 records are the V6 record plus 40 bytes at the end, so only the stride changes
             stride = V7_SIZE if len(raw) >= 4 and struct.unpack_from("<I", raw, 0)[0] == 7 else V6_SIZE
             if len(raw) >= stride and frc_start(raw[:V6_SIZE]):
                 continue                   # a Fischer Random game, whose castling is not ours
@@ -217,7 +182,6 @@ def records_in(tar_path):
 
 
 if __name__ == "__main__":
-    # Check first that a hand-built position survives encode and decode.
     b = chess.Board()
     ids_ref, cast_ref, flip = board_to_ids(b)
     raw = np.zeros(104, np.uint64)

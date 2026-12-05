@@ -1,13 +1,3 @@
-"""Measure how full the search's batches of 48 are and what one batch costs.
-
-Terminals, tablebase hits, repetitions and cache hits never take a batch slot. What can still shrink or
-waste a batch is the tail batch of a search, and duplicate positions inside one batch (two node objects
-that transpose into the same position are both sent to the GPU). The second half microbenchmarks the
-parts of one batch on a fixed set of boards, namely marshalling, host to device copy, the forward pass,
-and pulling back either the full policy or only the legal-move slice.
-
-    python chess/batch_fill.py [POSITIONS] [VISITS]
-"""
 import os, sys, glob, random, time, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -94,7 +84,6 @@ if __name__ == "__main__":
     print(f"    under 48: {small:,} batches ({100*small/max(batches,1):.1f}%), "
           f"which should be about one tail batch a search")
 
-    # the microbenchmark, on one fixed batch of 48 real positions
     boards = [chess.Board(f) for f in fens]
     while len(boards) < 48:
         boards += [chess.Board(f) for f in fens]

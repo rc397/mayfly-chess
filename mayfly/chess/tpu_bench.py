@@ -1,17 +1,3 @@
-r"""tpu_bench measures what a Kaggle TPU session can do with MayFly's network.
-
-kaggle_selfplay.py runs it in its own process at the start of each TPU session, so the TPU is free again
-when it exits.
-
-  jax     the 146.1M network sharded across every chip. A training step (forward, backward and an Adam
-          update, with a stand-in policy and q loss) at two global batches, and the forward pass alone at
-          self-play's largest bucket. Reports samples a second and the implied TFLOPs (6 x params x 65
-          tokens a sample to train, 2 x to evaluate).
-  torch   whether PyTorch/XLA is installed (train_xla.py runs train_av.py's code through it), and if so a
-          training step of ChessNet on one chip.
-
-  python tpu_bench.py jax|torch NPZ OUT.json
-"""
 import json
 import os
 import sys
@@ -97,7 +83,6 @@ def bench_jax(npz):
             res["train"].append({"batch": B, "error": f"{type(e).__name__}: {str(e)[:300]}"})
         print(json.dumps(res["train"][-1]), flush=True)
     del m, v
-    # the forward pass alone, at self-play's largest bucket
     try:
         pf = jax.device_put(params, rep)
         f = jax.jit(fwd, in_shardings=(rep,) + (dat,) * 7, out_shardings=(dat, dat, dat))

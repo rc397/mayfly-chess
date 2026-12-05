@@ -1,11 +1,3 @@
-"""Score the model separately on held-out positions it has seen in training and ones it has not.
-
-The split takes every twentieth line and positions repeat, so some held-out positions also sit in
-the training slice (7.7 percent in one measurement). If seen positions score much better, the
-held-out number is inflated. Works on the live checkpoint while training continues.
-
-    python chess/audit_memorise.py [N_TRAIN_LINES] [TAG]
-"""
 import os, sys, glob, json, random
 import torch, torch.nn.functional as F
 import chess
@@ -28,7 +20,6 @@ def board_key(fen):
 
 
 def load_live(tag):
-    """Rebuild from the config the checkpoint carries, so this works for any run."""
     p = os.path.join(HERE, f"ckpt_long_{tag}.pt")
     ck = torch.load(p, map_location=device)
     c = ck.get("cfg", {})
@@ -49,7 +40,6 @@ def load_live(tag):
 
 @torch.no_grad()
 def score(model, recs):
-    """Policy cross-entropy and top-1 agreement over a list of raw records."""
     tot_loss = tot_top1 = 0.0
     B = 64
     for i in range(0, len(recs), B):

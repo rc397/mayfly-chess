@@ -1,8 +1,3 @@
-"""Check that each gm_pgn/lichess_*.pgn file belongs to a titled player and delete the namesakes.
-
-A bare handle can belong to an untitled player with the same name. One profile request per handle. On a
-network error the file is kept.
-"""
 import os, glob, json, time, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__)); GM = os.path.join(HERE, "gm_pgn")
 UA = "Mozilla/5.0 (mayfly-chess-research)"

@@ -1,19 +1,3 @@
-r"""Pack one Kaggle TPU training session's slice of the shards (<KAGGLE_USER>/mayfly-train-data).
-
-A session trains only on this slice (train_xla.py). A Kaggle dataset keeps at most 50 top-level
-files, so the shards go up as one uncompressed zip, which Kaggle unpacks, with the route 1
-down-weighting keys beside it. Kaggle limits the total size of private datasets, so keep slices small.
-
-The slice holds ChessBench (av) and Leela (lz) shards drawn at random, half the Leela ones written
-since MLH_SINCE so the moves-left head has rows, all of route 1 (dp) and the deep second labels (dh),
-and a few Lichess deep evaluation (lv) and Lichess policy (lc) shards. Each SLICE_SEED draws a
-different slice.
-
-  python chess/make_train_data.py [--upload]
-  env: KAGGLE_USER=<name>  SHARDS=<data>/shards  SLICE_DIR=<data>/kaggle/train_data  SLICE_SEED=1
-       SLICE_AV=13 SLICE_LZ=30 SLICE_LV=2 SLICE_LC=2  MLH_SINCE=2026-09-24 19:10
-       DP_DOWN_KEYS=<data>/selfplay/prefix_selfplay_keys.npy
-"""
 import glob
 import json
 import os

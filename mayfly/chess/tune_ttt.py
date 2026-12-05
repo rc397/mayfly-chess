@@ -1,14 +1,3 @@
-r"""tune_ttt sweeps the opponent adapter's settings on real games against MayFly.
-
-With lr 0.02 and 8 steps per observed move the adapter memorises its last sixty moves and predicts the
-next one worse over time. The trunk features and base logits do not depend on the adapter settings, so
-each position goes through the network once, is cached on the CPU, and every setting in the sweep is
-small matrix maths on that cache. The score for each move is the probability the adapter gave it before
-learning from it.
-
-  python chess/tune_ttt.py [GAMES_GLOB]
-  env: VERSION=mayfly_v1.pt  PLAYER=  (only games with this name)  GAMES (default paths.under("games"))
-"""
 import os, sys, glob, itertools, collections
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,7 +9,6 @@ PLAYER = E("PLAYER", "")
 
 
 def human_moves(path, engine_hint="MayFly"):
-    """Every position where the PERSON was to move, with the move they chose."""
     with open(path, encoding="utf-8", errors="replace") as fh:
         g = chess.pgn.read_game(fh)
     if g is None:
@@ -60,8 +48,8 @@ if __name__ == "__main__":
     print(f"{len(paths)} game file(s)", flush=True)
     who = collections.Counter()
     cached = []
-    # no_grad, not inference_mode. An inference tensor can never take part in autograd, and the
-    # adapter runs backward against these cached tensors many times.
+    # no_grad, not inference_mode. an inference tensor can never take part
+    # in autograd and the adapter runs backward against these cached tensors
     with torch.no_grad():
         for p in paths:
             name, moves = human_moves(p)

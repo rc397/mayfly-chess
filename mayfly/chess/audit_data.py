@@ -1,12 +1,3 @@
-"""Check the rich corpus for split leakage and opening bias.
-
-The split takes every twentieth line, not every twentieth position, and positions repeat (openings
-above all), so the same board can sit on both sides of the split. This counts how many held-out
-positions also appear in training and where in the game the positions come from. audit_memorise.py
-then scores seen and unseen positions apart.
-
-    python chess/audit_data.py [N_LINES]
-"""
 import os, sys, glob, json, random
 from collections import Counter
 import chess
@@ -18,7 +9,6 @@ HOLDOUT = 20
 
 
 def board_key(fen):
-    """Position identity ignoring move counters, which is what 'the same position' means."""
     return " ".join(fen.split()[:4])
 
 

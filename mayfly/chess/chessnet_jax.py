@@ -1,20 +1,7 @@
-"""MayFly's forward pass in JAX, for running self-play on a TPU (see selfplay_remote.py).
-
-JAX drives every TPU chip from one process with the batch sharded across them. Only what a v5 search
-reads is here, namely the trunk, the CLS policy and action-value heads, and the tail that
-MCTS._dispatch_one_copy runs on the GPU (policy at the legal moves, every legal move's q, and the
-policy-weighted leaf value). The arithmetic matches chess_net.ChessNet.forward, and
-check_against_torch() compares the two. With dtype bfloat16, matrix products run in bfloat16 with
-float32 accumulation and layer norms and softmaxes in float32, as under CUDA autocast. float32 is for
-checking.
-
-    python chessnet_jax.py [checkpoint.pt]
-"""
 import numpy as np
 
 
 def params_from_torch(sd, cfg):
-    """The weights a forward pass needs, as float32 numpy arrays, from a ChessNet state dict and its cfg."""
     g = lambda k: np.asarray(sd[k].detach().cpu().float().numpy() if hasattr(sd[k], "detach") else sd[k],
                              np.float32)
     d = int(cfg.get("d", 1024))
@@ -37,11 +24,6 @@ def params_from_torch(sd, cfg):
 
 
 def make_forward(nhead, dtype="bfloat16"):
-    """forward(params, ids, cast, hm, ep, I, Ip, M) returns (pg, qg, val), the tail of v5's pass.
-
-    ids is (B, 64) int, cast (B, 4) float, hm and ep (B,) int, I and Ip (B, W) int (the q head's and the
-    policy's legal-move indices), M (B, W) bool. pg is the policy logits at Ip, qg every legal move's q
-    in [-1, 1], val the policy-weighted leaf value."""
     import jax
     import jax.numpy as jnp
 
@@ -98,9 +80,6 @@ def make_forward(nhead, dtype="bfloat16"):
 
 
 def check_against_torch(ckpt, n=96, seed=0):
-    """Compare the JAX pass at float32 with ChessNet's forward on n positions from random play.
-
-    Returns the largest differences. Runs on a CPU."""
     import random
     import chess
     import jax

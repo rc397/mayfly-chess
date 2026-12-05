@@ -1,11 +1,3 @@
-"""Filter the TWIC archive to a chosen opening repertoire and write its middlegame positions.
-
-Keeps games where both players are rated at least MIN_ELO and the ECO code is in the repertoire, and
-writes the unique positions from plies 8 to 80 for annotate_fens.py to label. Parsing is CPU-heavy.
-
-    python chess/filter_twic_repertoire.py [MIN_ELO=2400] [CAP=20000000]
-    output chess/repertoire_fens.txt, unique FENs one per line
-"""
 import os, sys, glob
 import chess, chess.pgn
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -1,10 +1,3 @@
-"""Download the 3, 4 and 5 piece Syzygy tablebases (about 1 GB) into the data folder's syzygy/.
-
-Tries known mirrors, reads the directory index and downloads each .rtbw and .rtbz file. Files already
-present are skipped, so it resumes.
-
-    python chess/download_syzygy.py
-"""
 import os, re, sys, urllib.request
 
 import paths

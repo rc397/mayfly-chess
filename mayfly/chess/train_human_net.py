@@ -1,14 +1,3 @@
-"""
-train_human_net trains a small policy-only style net by behaviour cloning on human moves.
-
-It reads chess/human/*.jsonl (from parse_gm.py and parse_lichess_human.py) and trains a standalone ChessNet
-(d512 by 8 layers, about 28M parameters) with cross-entropy to the move the human played, seen from the side
-to move. The engine net gives strength and this net gives style. They stay separate and can be blended at
-play time, the engine proposing moves and this net re-ranking them.
-
-  python chess/train_human_net.py [ITERS=40000] [BSZ=256] [D=512] [LAYERS=8]
-Saves chess/ckpt_human_net.pt in the same cfg format as the engine checkpoint.
-"""
 import os, sys, glob, json, time, random, math
 import torch, torch.nn.functional as F, chess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

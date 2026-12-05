@@ -1,15 +1,3 @@
-r"""selfplay_remote_check tests whether a RemoteMCTS search plays what the local search plays.
-
-It runs two checks.
-  1. lean   selfplay_remote's lean network against ChessNet's own forward pass, float32 on the CPU.
-  2. search N self-play positions searched twice at VISITS with the version's sealed search and no root
-            noise, once by MCTS in this process and once by RemoteMCTS over the wire to a server thread
-            running the same network on padded batches. Reports how often the move agrees and the mean
-            total variation between the two root visit shares.
-
-  python chess/selfplay_remote_check.py [positions file] [N] [VISITS]
-  env: SP_CKPT (default mayfly_v5.pt in paths.VERSIONS)
-"""
 import os
 import sys
 import time
@@ -76,7 +64,6 @@ def check_search(fens, visits):
     merger = Merger([64, 128, 256])
 
     def server():
-        # the same network object, the RemoteMCTS wire and the server's padding and tail
         with torch.inference_mode():
             while not stop.is_set():
                 got = merger.take([b], 0.05, 192)

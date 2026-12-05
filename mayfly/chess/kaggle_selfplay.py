@@ -1,11 +1,3 @@
-"""MayFly on Kaggle: self-play on a TPU or GPU, Stockfish labelling on a CPU.
-
-Volunteers: Copy & Edit this notebook, pick an accelerator if you have one (Settings > Accelerator > TPU v5e-8),
-then Save Version. With a TPU or GPU it plays MayFly against itself; with neither it labels hard positions with
-Stockfish at depth 35+. Everything it makes ends up in /kaggle/working.
-
-kaggle_selfplay_ctl.py also pushes this file for our own runs, filling in TIME_BUDGET, ACCEL and RUN below.
-"""
 import glob
 import gzip
 import json
@@ -47,7 +39,6 @@ def find_dataset():
 
 
 def build_native():
-    """Compile the small C helpers (movegen, walk, pick). mcts falls back to Python if any of them fail."""
     setup = os.path.join(CODE, "setup_linux.py")
     with open(setup, "w") as fh:
         fh.write(
@@ -72,13 +63,12 @@ def need(module, pip_name):
 
 
 def detect():
-    """Work out what this session has when nobody filled in ACCEL (a volunteer's copy)."""
     global ACCEL, RUN
     if RUN == "__" + "RUN__":
         RUN = "volunteer_" + time.strftime("%Y%m%d_%H%M")
     if ACCEL != "__" + "ACCEL__":
         return
-    # ask in a separate process: whoever starts JAX on a TPU keeps it until they exit
+    # ask in a separate process, whoever starts JAX on a TPU keeps it until they exit
     r = sh(f"{sys.executable} -c \"import jax; print(jax.devices()[0].platform)\"", check=False)
     if (r.stdout or "").strip().endswith("tpu"):
         ACCEL = "tpu"
@@ -93,7 +83,6 @@ def detect():
 
 
 def label():
-    """Label a random chunk of the dataset's hard positions with Stockfish (kaggle_kernel.py does the work)."""
     import random
     import socket
     src = find_dataset()
@@ -114,8 +103,8 @@ def label():
     code = open(os.path.join(src, "kaggle_kernel.py"), encoding="utf-8").read()
     fills = [('r"""__LINES__"""', 'r"""' + "\n".join(chunk) + '"""'),
              ("TIME_BUDGET = 8 * 3600 + 30 * 60", f"TIME_BUDGET = {LABEL_BUDGET}")]
-    # use the dataset's Stockfish so sessions without internet work too. The archive is stored as .bin
-    # because Kaggle unpacks uploaded .gz files; an unpacked folder works as well
+    # use the datasets stockfish so sessions without internet work
+    # too. stored as .bin because kaggle unpacks uploaded .gz files
     sf = sorted(glob.glob(os.path.join(src, "stockfish*.bin")) + glob.glob(os.path.join(src, "stockfish*.tar*")))
     sf_dir = [p for p in glob.glob(os.path.join(src, "**", "stockfish"), recursive=True) if os.path.isdir(p)]
     if sf:
@@ -148,7 +137,6 @@ def label():
 
 
 def pack(src_glob, dest, keep):
-    """Concatenate the workers' files into one gzip, keeping lines that look complete."""
     n = 0
     with gzip.open(dest, "wt", encoding="utf-8") as out:
         for f in sorted(glob.glob(src_glob)):
@@ -188,7 +176,7 @@ def main():
                check=False)
         got = (r.stdout or "").strip().splitlines()[-1:] or [""]
         if not got[0].startswith("tpu"):
-            # Kaggle stops TPU sessions that don't use the TPU, so don't fall back to the CPU
+            # kaggle stops TPU sessions that dont use the TPU, so no falling back to the cpu
             say(f"no TPU here ({got[0]!r}; {(r.stderr or '')[-500:]}), stopping")
             raise SystemExit(1)
         say(f"TPU: {got[0]}, {cores} cores")
@@ -207,7 +195,7 @@ def main():
     need("torch", "torch --index-url https://download.pytorch.org/whl/cpu")   # every worker imports mcts, which needs torch
 
     if ACCEL == "tpu" and not RUN.startswith("volunteer_"):
-        # our own runs benchmark the TPU first; volunteers skip straight to playing
+        # our own runs benchmark the TPU first, volunteers skip straight to playing
         for mode in ("jax", "torch"):
             out = os.path.join(WORK, f"tpu_bench_{mode}.json")
             r = sh(f"timeout 1200 {sys.executable} {os.path.join(CODE, 'tpu_bench.py')} {mode} {env['SP_NPZ']} {out}",

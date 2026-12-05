@@ -1,10 +1,3 @@
-"""Download the Lichess Elite Database, games where both players are strong, already in PGN.
-
-Reads the index at database.nikonoel.fr, downloads the latest N monthly files into chess/lichess_pgn/
-and decompresses them to .pgn. Prints the start of the index if no data links are found.
-
-    python chess/get_lichess_elite.py [N_MONTHS=1]
-"""
 import os, re, sys, requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))

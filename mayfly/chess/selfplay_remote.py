@@ -1,29 +1,3 @@
-r"""selfplay_remote runs self-play with the network served from one accelerator to many searches at once.
-
-This puts a TPU (or an otherwise idle GPU, such as Kaggle's T4s) to work running MayFly's own network for
-self-play. selfplay.py runs one game at a time with the network in its own process. Here the two are split.
-
-  servers   one process owns the accelerator and runs the network on big padded batches made of many searches'
-            requests. "jax" drives every TPU chip from one process with the batch sharded across them
-            (chessnet_jax.py), "torch" is one process per CUDA card (float16 on a card without bfloat16),
-            "onnx" runs volunteer/export_net.py's file on DirectML (the volunteer app) and "cpu" is for tests.
-  workers   CPU processes, one game each by default. SP_THREADS above 1 runs that many games a process on
-            threads and switches the compiled tree walk off (MCTS_NATIVE=0), since two trees searching at once
-            in one process stall it. A worker's tree is selfplay.py's, with the version's network and sealed
-            search and selfplay.play's temperature, root noise and mixed starts. Only the forward pass is
-            elsewhere. RemoteMCTS sends _prepare's arrays to the server and reads back what
-            MCTS._dispatch_one_copy computes on the card, so the tree code is the same.
-
-The pass runs at the server's precision on batches of other games' positions, so its numbers can differ from a
-local search in the last bits. For self-play that is fine (selfplay_remote_check compares the moves).
-
-  python chess/selfplay_remote.py
-  env: SP_BACKEND=auto (jax with a TPU, torch with a CUDA card, else cpu)  SP_SECONDS=3600  SP_WORKERS=cores
-       SP_THREADS=1  SP_OUT=./sp_out  SP_CKPT (default mayfly_v5.pt in paths.VERSIONS, or SP_NPZ, chessnet_jax's
-       weights)  VERSION=mayfly_v5.pt  VERSION_DIR (default paths.VERSIONS)  SP_STARTS= (a file of FENs for the
-       mixed starts, else selfplay's corpus shards)  SP_BUCKETS=  SP_SEED=0  and selfplay's VISITS (1600 here),
-       TEMP_PLIES, OPENING_FRAC, MAX_PLIES, BATCH, ROOT_NOISE, NOISE_ALPHA
-"""
 import os
 import sys
 import time
@@ -42,10 +16,7 @@ E = os.environ.get
 W_FIX = 224                    # every legal-move row padded to this (218 is the most any position has)
 
 
-# ---------------------------------------------------------------- the wire
-
 def pack_request(prep):
-    """_prepare's arrays, kept small, with the board tokens and clocks as bytes and the move indices as uint16."""
     I = prep["I"]
     Ip = None if prep["Ip"] is I else prep["Ip"].astype(np.uint16)
     return pickle.dumps((np.asarray(prep["ids"], np.uint8), np.asarray(prep["cast"], np.float32),
@@ -53,10 +24,7 @@ def pack_request(prep):
                          I.astype(np.uint16), Ip, np.asarray(prep["M"], bool)), 5)
 
 
-# ---------------------------------------------------------------- the servers
-
 def load_weights(ckpt=None, npz=None):
-    """(cfg, numpy params) from a checkpoint (needs torch) or chessnet_jax's npz (cfg inside as JSON)."""
     if npz:
         z = np.load(npz, allow_pickle=False)
         cfg = json.loads(str(z["__cfg__"]))
@@ -72,7 +40,6 @@ def load_weights(ckpt=None, npz=None):
 
 
 def save_npz(ckpt, out):
-    """chessnet_jax's weights (float32) and the cfg in one npz, so a TPU host needs no torch to load them."""
     cfg, p = load_weights(ckpt)
     flat = {k: v for k, v in p.items() if k != "layers"}
     for i, q in enumerate(p["layers"]):
@@ -83,14 +50,10 @@ def save_npz(ckpt, out):
 
 
 class Merger:
-    """Requests from many connections into one padded batch, and the answers back to each."""
-
     def __init__(self, buckets):
         self.buckets = sorted(buckets)
 
     def take(self, conns, timeout, cap):
-        """Every request ready within `timeout`, up to `cap` rows, as [(conn, arrays)]. A connection that closed is
-        dropped from `conns`."""
         got, rows = [], 0
         for c in wait(conns, timeout):
             if rows >= cap:
@@ -105,7 +68,6 @@ class Merger:
         return got
 
     def stack(self, got):
-        """The batch padded to a bucket (ids, cast, hm, ep, I, Ip, M as numpy) and each request's row range."""
         n = sum(len(a[0]) for _, a in got)
         size = next((b for b in self.buckets if b >= n), None)
         if size is None:
@@ -147,7 +109,6 @@ class Merger:
 
 
 def serve(backend, device, conns, weights, ready, stop, evals, buckets, log):
-    """One server, the network on `device` answering `conns` until `stop` and every connection is gone."""
     try:
         _serve(backend, device, conns, weights, ready, stop, evals, buckets, log)
     except Exception as e:
@@ -232,9 +193,6 @@ def _serve(backend, device, conns, weights, ready, stop, evals, buckets, log):
 
 
 def _serve_onnx(device, conns, path, ready, evals, merger, cap, log, t0):
-    """The volunteer app's server. volunteer/export_net.py's graph runs in ONNX Runtime, on DirectML (any Windows
-    graphics card, device being its DXGI number) or on the CPU. The graph ends where the torch server's code does,
-    so its three outputs are the reply as they come."""
     import onnxruntime as ort
     prov = [("DmlExecutionProvider", {"device_id": int(device)}), "CPUExecutionProvider"] \
         if device != "cpu" and "DmlExecutionProvider" in ort.get_available_providers() else ["CPUExecutionProvider"]
@@ -243,7 +201,7 @@ def _serve_onnx(device, conns, path, ready, evals, merger, cap, log, t0):
     sess = ort.InferenceSession(path, opts, providers=prov)
     kinds = {i.name: i.type for i in sess.get_inputs()}
     cast_dt = np.float16 if kinds.get("cast") == "tensor(float16)" else np.float32
-    for b in merger.buckets:                 # one pass at every bucket before the workers start
+    for b in merger.buckets:
         sess.run(None, {"ids": np.zeros((b, 64), np.int64), "cast": np.zeros((b, 4), cast_dt),
                         "hm": np.zeros(b, np.int64), "ep": np.zeros(b, np.int64),
                         "I": np.zeros((b, W_FIX), np.int64), "Ip": np.zeros((b, W_FIX), np.int64),
@@ -265,7 +223,6 @@ def _serve_onnx(device, conns, path, ready, evals, merger, cap, log, t0):
 
 
 def _torch_net(cfg, params):
-    """ChessNet's trunk with the two heads a v5 search reads, from chessnet_jax's numpy params."""
     import torch
     import torch.nn as nn
 
@@ -318,11 +275,7 @@ def _torch_net(cfg, params):
     return m
 
 
-# ---------------------------------------------------------------- the workers
-
 def remote_tree_class():
-    """MCTS with the forward pass on the server. _dispatch sends the batch and _collect reads the answer the way it
-    reads sw25_one_copy's packed rows. Built in the worker, after selfplay's settings are in its environment."""
     from mcts import MCTS, _Cut
 
     class RemoteMCTS(MCTS):
@@ -358,7 +311,6 @@ def remote_tree_class():
 
 
 def work(widx, conns, cfg, soft_stop, made, log):
-    """One worker process, len(conns) games at a time, each on its own thread and connection."""
     for k, v in cfg["env"].items():
         os.environ[k] = str(v)
     os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -388,11 +340,10 @@ def work(widx, conns, cfg, soft_stop, made, log):
     os.makedirs(cfg["out"], exist_ok=True)
     pos_path = os.path.join(cfg["out"], f"positions_w{widx:03d}.txt")
     tgt_path = os.path.join(cfg["out"], f"targets_w{widx:03d}.jsonl")
-    fast_path = os.path.join(cfg["out"], f"fast_w{widx:03d}.jsonl")      # rows from cheap moves
+    fast_path = os.path.join(cfg["out"], f"fast_w{widx:03d}.jsonl")
     lock = threading.Lock()
-    # Every tree is built and warmed here, on the main thread, after its sealed search is applied. A search thread
-    # must never import (mcts._warm). v5's sealed search turns on lcb, whose scipy import would otherwise happen
-    # inside a game thread and stall it.
+    # every tree is built and warmed here on the main thread. a search thread must never
+    # import, v5s sealed search turns on lcb whose scipy import would stall a game thread
     trees = []
     for c in conns:
         tree = RemoteMCTS(c, sp.BATCH)
@@ -439,8 +390,6 @@ def work(widx, conns, cfg, soft_stop, made, log):
         x.join()
 
 
-# ---------------------------------------------------------------- the run
-
 def detect_backend():
     want = E("SP_BACKEND", "auto")
     if want != "auto":
@@ -461,10 +410,9 @@ def detect_backend():
 
 
 def run(seconds=None, out=None):
-    """Servers, then workers, until the budget is spent. Returns the totals."""
     if mp.current_process().name != "MainProcess":
-        # spawn runs the calling script again in every child, so a script without a __main__ guard would start a
-        # whole run inside each server and worker
+        # spawn runs the calling script again in every child, so a script without a
+        # __main__ guard would start a whole run inside each server and worker
         raise SystemExit("selfplay_remote.run() called in a child process: guard the calling script's main")
     import paths
     backend = detect_backend()

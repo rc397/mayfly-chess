@@ -1,16 +1,3 @@
-"""Start training once the corpus is ready.
-
-The trigger is a condition, not a timer, since a machine that sleeps would leave the corpus behind the
-clock. Training starts when the whole download queue (ChessBench, Lichess, Syzygy) is finished, every
-converter has exited, and the earliest start time has passed. Waiting for the full corpus keeps every
-frozen version trained on the same data mix. The launch settings are saved to autostart.json, which
-other scripts read as the main run's environment. A reboot ends the wait, so restart it by hand.
-
-    python chess/autostart.py                  wait, then launch
-    python chess/autostart.py now              launch immediately
-    python chess/autostart.py status           show what it is waiting for
-    env NOT_BEFORE_HOURS=6, TARGET=10e9, POLL=300, SETTLE=600, TAG=mayfly
-"""
 import os, sys, json, glob, time, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import paths
@@ -24,18 +11,17 @@ NOT_BEFORE_HOURS = float(E("NOT_BEFORE_HOURS", 6))
 TAG = E("TAG", "mayfly")
 STATE = os.path.join(HERE, "autostart.json")
 
-# The production run, with measured choices. 139M parameters at d1024 by 16 layers, batch 128
-# because throughput saturates there, bf16 because it beat fp32 and fp8, and 1.2e-4 because 3e-4
-# diverged at this width.
+# batch 128 because throughput saturates there, bf16 because it
+# beat fp32 and fp8, 1.2e-4 because 3e-4 diverged at this width
 TRAIN_ENV = {k: E(k, v) for k, v in {
     "D": "1024", "LAYERS": "16", "NHEAD": "16", "FF_MULT": "2.0",
     "AV_BSZ": "96", "POL_BSZ": "32",
     "LR": "1.2e-4", "WARMUP": "12000",
-    # Leela's labels are shallow, but its policy target is a visit distribution from its own
-    # search, which is the shape a tree wants for priors.
+    # leelas labels are shallow but its policy target is a visit
+    # distribution from its own search, the shape a tree wants for priors
     "SOURCES": "lz,lc", "PRECISION": "bf16",
-    # every validation rewrites a 1.72 GB resume checkpoint, so validating every 2,000 steps
-    # would write tens of terabytes to an SSD over a long run
+    # every validation rewrites a 1.72 GB resume checkpoint,
+    # every 2,000 steps would write tens of terabytes to the ssd
     "VAL_EVERY": "10000", "VAL_BATCHES": "40",
     "VERSION_HOURS": "120",
     "RESUME": "1",
@@ -48,7 +34,6 @@ QUEUE_JOBS = ("chessbench", "lichess", "syzygy")
 
 
 def queue_done():
-    """Every download finished, according to the queue's own ledger."""
     try:
         done = set(json.load(open(QUEUE_STATE)).get("done", []))
     except Exception:

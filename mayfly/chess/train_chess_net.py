@@ -1,15 +1,3 @@
-"""
-train_chess_net trains the multi-task ChessNet on the JSONL that gen_chess_rich.py writes to rich/*.jsonl.
-
-Records are streamed and encoded on the fly. The loss has three parts.
-  policy  soft cross-entropy to Stockfish's action values (a softmax over the top-K centipawns)
-  value   BCE to the win probability from the centipawn score
-  aux     MSE or BCE on the positional features
-Saves chess/ckpt_chess_net.pt.
-
-  python chess/train_chess_net.py [ITERS=20000] [BSZ=256] [D=384] [LAYERS=6]
-Needs a GPU for a real run. Small arguments make a smoke test.
-"""
 import os, sys, glob, json, time, random
 import numpy as np, torch, torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -76,7 +64,7 @@ gen = stream(); model.train(); t0 = time.time()
 for it in range(ITERS):
     ids, cast, P, value, material, king, pawns, mob, bishop = make_batch(gen, BSZ)
     out = model(ids, cast)
-    loss_p = -(P * F.log_softmax(out["policy"], dim=-1)).sum(dim=-1).mean()       # soft CE to action-values
+    loss_p = -(P * F.log_softmax(out["policy"], dim=-1)).sum(dim=-1).mean()
     loss_v = F.binary_cross_entropy_with_logits(out["value"], value)
     loss_aux = (F.mse_loss(out["material"], material) + F.mse_loss(out["king"], king)
                 + F.mse_loss(out["pawns"], pawns) + F.mse_loss(out["mob"], mob)

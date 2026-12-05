@@ -1,13 +1,3 @@
-"""Batch loader for the 40-byte action-value shards, on the same train and validation split as the rest.
-
-The holdout hashes the position exactly as the packed loader does, with the same FNV constant and
-castling term. The same board appears in several corpora drawn from Lichess games, and a different
-hash would put it in training for one and validation for another.
-
-    from data_av import AVLoader
-    tr = AVLoader(shard_dir, batch=128, split="train")
-    ids, cast, hm, ep, mv, q = tr.next()
-"""
 import os, glob, queue, threading, time
 import numpy as np
 import torch
@@ -17,35 +7,29 @@ from moves import N_MOVES
 
 
 def board_hash_av(rows):
-    """The position's 64-bit hash before the holdout's modulo, FNV over the unpacked board with the
-    castling byte folded in. Every legal move of one position shares one value."""
     ids = unpack_ids(rows["ids4"]).astype(np.uint64)
     h = np.zeros(len(rows), np.uint64)
     for i in range(64):
         h = (h ^ ids[:, i]) * np.uint64(0x100000001B3)
-    # pack.split_is_val folds in the castling flags as the dot product of four zero-or-one bytes
-    # with 1, 2, 4, 8. Those bits are already packed into one byte here, and that byte holds
-    # exactly that sum, so the two agree without any unpacking.
+    # pack.split_is_val folds in the castling flags as four bytes times 1, 2, 4,
+    # 8. here they are already packed into one byte that holds exactly that sum
     h ^= rows["cast"].astype(np.uint64)
     return h
 
 
 def split_is_val_av(rows, holdout=64):
-    """The same hash pack.split_is_val computes, over the unpacked board."""
     return (board_hash_av(rows) % np.uint64(holdout)) == 0
 
 
 class AVLoader:
-    # how long next() waits before checking the filler is alive, a class attribute so tests can shorten it
     POLL = 30.0
 
     def __init__(self, shard_dir, batch=128, split="train", device="cuda", holdout=64,
                  seed=0, refresh=600, prefix="av", depth=6, pick=16, block=1024,
                  pool_size=16_000, val_size=50_000, thin=1, down_keys=None, down_weight=1.0, pin=False):
         self.shard_dir, self.refresh, self.prefix = shard_dir, refresh, prefix
-        # down_keys is a sorted .npy of board_hash_av values. A training row whose position is in it
-        # is kept with probability down_weight, so those positions train less often, for example
-        # self-play positions reached with a faulty search. Validation ignores it.
+        # a training row whose position is in down_keys is kept with probability
+        # down_weight, so those positions train less often. validation ignores it
         self.down_weight = float(down_weight)
         self.down = (np.load(down_keys).astype(np.uint64) if down_keys and self.down_weight < 1.0
                      and split != "val" else None)
@@ -54,15 +38,12 @@ class AVLoader:
         self.batch, self.split, self.holdout = batch, split, holdout
         self.want_val = split == "val"
         self.pick, self.block, self.pool_size = pick, block, pool_size
-        # thin is for shards that are not shuffled. ChessBench is globally shuffled, so thin stays 1.
-        # deep_label writes every legal move of a position back to back, so a run of 1,024 rows from a
-        # dp shard holds only about 33 positions. With thin=k a block reads k times the run, still one
-        # sequential read, and keeps a random `block` of its rows, reaching k times as many positions.
+        # deep_label writes every legal move of a position back to back,
+        # so 1,024 rows from a dp shard hold only about 33 positions.
+        # thin=k reads k times the run and keeps a random block of it
         self.thin = max(1, int(thin))
         self.pool, self.pos = None, 0
         self.device = device
-        # pin sends each batch in one pinned copy on a stream of its own (loader_fast.py). Off, one pageable
-        # copy an array as before.
         self.ship = None
         if pin and torch.device(device).type == "cuda":
             from loader_fast import Shipper
@@ -89,8 +70,8 @@ class AVLoader:
 
     def _reopen(self):
         self.paths = self._list()
-        self.mm = [ShardReader(p, DT_AV) for p in self.paths]   # read on demand, see pack.ShardReader
-        self.paths, self.mm = shard_cap(self.paths, self.mm)      # a frozen corpus under SHARD_CAP
+        self.mm = [ShardReader(p, DT_AV) for p in self.paths]
+        self.paths, self.mm = shard_cap(self.paths, self.mm)
         sizes = [len(m) for m in self.mm]
         self.cum = np.concatenate([[0], np.cumsum(sizes)])
         self.total = int(self.cum[-1])
@@ -105,19 +86,12 @@ class AVLoader:
                    if self.down is not None else ""))
 
     def _blocks(self, block=2048):
-        """Pooled rows, read as a few sequential runs instead of hundreds of scattered ones.
-
-        Random rows across hundreds of shards mean hundreds of page faults per batch, which stalls on
-        disk. A batch instead reads a contiguous run from each of a handful of shards, and rows are
-        subsampled from the pool so a batch still spans several shards.
-        """
         live = [i for i in range(len(self.mm)) if len(self.mm[i])]
         if not live:
             return []
         out = []
-        # Training weighs each shard by its rows, with replacement, so a row in a young shard is drawn
-        # no more often than one in a full shard. max(rows, block) gives every row the same chance per
-        # pick, thinned or not. Validation keeps its old rule so its set stays the same.
+        # weigh each shard by its rows, with replacement, so a row in a young shard is drawn no more
+        # often than one in a full shard. validation keeps its old rule so its set stays the same
         k = min(self.pick, len(live))
         if self.want_val:
             pick = self.rng.choice(live, k, replace=False)
@@ -127,15 +101,12 @@ class AVLoader:
         for s in pick:
             m = self.mm[int(s)]
             span = min(block * self.thin, len(m))
-            # a run may end on the last row, as in data_packed, but the validation draw keeps the old
-            # range so the set it rebuilds at every start stays the same
             j = int(self.rng.integers(0, max(len(m) - span, 1) if self.want_val
                                      else len(m) - span + 1))
             run = np.asarray(m[j:j + span])
             # only when thinning, so thin=1 draws exactly the stream it always drew
             if self.thin > 1 and len(run) > block:
                 run = run[self.rng.choice(len(run), block, replace=False)]
-            # only with down_keys, so without them the stream is exactly the one it always drew
             if self.down is not None and len(run):
                 h = board_hash_av(run)
                 at = np.minimum(np.searchsorted(self.down, h), len(self.down) - 1)
@@ -146,7 +117,6 @@ class AVLoader:
         return out
 
     def down_share(self, rows):
-        """The fraction of these rows whose position is in down_keys (0 without them)."""
         if self.down is None or not len(rows):
             return 0.0
         h = board_hash_av(rows)
@@ -154,12 +124,6 @@ class AVLoader:
         return float(np.mean(self.down[at] == h))
 
     def _refill(self):
-        """Read one pool and serve many batches from it.
-
-        A standard shuffle buffer. The pool is read once, shuffled and consumed a batch at a time, so
-        one read serves over a hundred steps. It is safe because the pool comes from several shards
-        at once, and `thin` makes that hold for dp shards, which are grouped by position.
-        """
         out, got = [], 0
         for _ in range(8):
             for rows in self._blocks(block=self.block):
@@ -184,11 +148,6 @@ class AVLoader:
         return rows
 
     def _build_fixed(self, n):
-        """The validation set, built once and held in memory.
-
-        Resampling would make the number incomparable between iterations as the corpus grows, and a
-        one in 64 holdout reads 64 times what it keeps. Fixing it costs a few megabytes.
-        """
         out, got = [], 0
         for _ in range(400):
             for rows in self._blocks(block=8192):
@@ -227,8 +186,8 @@ class AVLoader:
                     except queue.Full:
                         continue
             except Exception as e:
-                # retry transient faults such as a brief out of memory, but give up after
-                # max_fails so the consumer does not wait forever
+                # retry transient faults like a brief out of memory, but give up
+                # after max_fails so the consumer doesnt wait forever
                 self.fails += 1
                 print(f"[av loader] {type(e).__name__}: {e} ({self.fails} in a row)", flush=True)
                 if self.fails >= self.max_fails:
@@ -240,7 +199,6 @@ class AVLoader:
                 self.fails = 0
 
     def next(self):
-        """The next batch. If the filler has given up, this raises what stopped it instead of waiting."""
         while True:
             try:
                 item = self.q.get(timeout=self.POLL)

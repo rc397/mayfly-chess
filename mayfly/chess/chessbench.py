@@ -1,22 +1,3 @@
-"""Download DeepMind's ChessBench action-value corpus and pack it into 40-byte action-value shards.
-
-ChessBench is the data behind "Grandmaster-Level Chess Without Search", every legal move in positions
-from ten million Lichess games scored by Stockfish 16 at 50 ms. Shard sizes vary from 16 MB to 1.7 GB,
-and the full release is about 1.4 TB and roughly 18 billion state-action pairs.
-
-A .bag file is records, then an index of little-endian int64 end offsets, then eight bytes giving where
-the index starts. Each record is an Apache Beam tuple, a length byte and the FEN, a length byte and the
-UCI move, then the win probability as a big-endian double with no length prefix. Records are globally
-shuffled, which is fine because the action-value head is trained one move at a time (see pack_av).
-Underpromotions are kept, and counted in the log.
-
-    python chess/chessbench.py [MAX_SHARDS]
-    python chess/chessbench.py verify [file.bag]     check the fast parser against python-chess
-    env RAW (download folder), OUT (shard folder), PREFIX=av,
-        STRIDE=1, OFFSET=0, TAG= to stripe the shard list across parallel converters,
-        STOP_AT=0 to stop once all workers together have this many pairs,
-        MIN_FREE_GB=250, AHEAD=1, VERIFY=0, KEEP_RAW=0
-"""
 import os, sys, json, time, struct, threading, queue, shutil, glob
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -34,13 +15,9 @@ PREFIX = E("PREFIX", "av")
 MIN_FREE_GB = int(E("MIN_FREE_GB", 250))
 AHEAD = int(E("AHEAD", 1))
 KEEP_RAW = E("KEEP_RAW", "0") == "1"
-# Converting is about three times slower than downloading, so several converters run side by side on
-# interleaved shard numbers, each with its own state file and output letter, each resumable.
+# converting is about three times slower than downloading, so
+# several converters run side by side on interleaved shard numbers
 def _flag(name, default):
-    """A named command line flag, or the environment, or the default.
-
-    Flags on the command line make parallel converters distinguishable in the process list.
-    """
     try:
         return sys.argv[sys.argv.index(name) + 1]
     except (ValueError, IndexError):
@@ -50,8 +27,7 @@ def _flag(name, default):
 STRIDE = int(_flag("--stride", E("STRIDE", 1)))
 OFFSET = int(_flag("--offset", E("OFFSET", 0)))
 TAG = _flag("--tag", E("TAG", ""))
-# Shard sizes vary a lot, so workers stop on the total pair count from every worker's ledger rather
-# than on a shard count.
+# shard sizes vary a lot, so workers stop on the total pair count, not a shard count
 STOP_AT = float(_flag("--stop-at", E("STOP_AT", 0)))
 STATE = os.path.join(OUT, f".{PREFIX}{TAG or ''}.state.json")
 
@@ -60,8 +36,7 @@ def url_for(i):
     return f"{BASE}/action_value-{i:05d}-of-{N_SHARDS:05d}_data.bag"
 
 
-# A fast FEN parser. python-chess would take minutes per shard for what is a string walk. It matches
-# the encoder in chess_net, and the verify mode checks that on real records.
+# a fast FEN parser, python-chess would take minutes per shard for what is a string walk
 _PC = {}
 for _i, _c in enumerate(b"PNBRQK"):
     _PC[_c] = (_i + 1, True)
@@ -71,14 +46,6 @@ _SLASH, _ZERO, _SPACE = 47, 48, 32
 
 
 def fen_to_ids(fen):
-    """FEN bytes to the canonical board, castling bits and flip that board_to_ids would give.
-
-    Ids are from the side to move's point of view: 1 to 6 are its own pieces in the order pawn,
-    knight, bishop, rook, queen, king, and 7 to 12 are the opponent's. When black is to move the
-    board is mirrored vertically, which is square xor 56.
-
-    The board comes back already packed to nibbles, which is cheaper here than afterwards.
-    """
     sp1 = fen.index(_SPACE)
     stm_w = fen[sp1 + 1] == 119                      # 'w'
     flip = not stm_w
@@ -101,7 +68,7 @@ def fen_to_ids(fen):
     bk, bq = 107 in cf, 113 in cf                    # 'k', 'q'
     bits = ((wk | wq << 1 | bk << 2 | bq << 3) if stm_w
             else (bk | bq << 1 | wk << 2 | wq << 3))
-    # The en passant square mirrors with the board. Stored as square plus one so zero means none.
+    # ep mirrors with the board. stored as square plus one so zero means none
     try:
         sp4 = fen.index(_SPACE, sp3 + 1)
         epf = fen[sp3 + 1:sp4]
@@ -120,7 +87,6 @@ def fen_to_ids(fen):
 
 
 def move_index(mv, flip):
-    """UCI move bytes to our move index, underpromotions included."""
     f = (mv[0] - 97) + ((mv[1] - 49) << 3)
     t = (mv[2] - 97) + ((mv[3] - 49) << 3)
     if flip:
@@ -132,11 +98,6 @@ def move_index(mv, flip):
 
 
 def bag_records(path):
-    """Every record in a .bag, as slices of one mapping of the file.
-
-    The index at the end gives every record's end offset, so nothing has to be scanned for
-    delimiters and the file is never held in memory as a whole.
-    """
     size = os.path.getsize(path)
     mm = np.memmap(path, np.uint8, "r")
     (index_start,) = struct.unpack("<Q", mm[size - 8:size].tobytes())
@@ -154,11 +115,6 @@ _TAIL = struct.Struct("<HHBBB")          # move index, win probability, flags, c
 
 
 def convert_shard(path, writer, block=200_000):
-    """One .bag to packed action-value records. Returns (kept, dropped_underpromotion, seconds).
-
-    Records are built straight into a bytearray, since a numpy call per record costs more than the
-    parsing.
-    """
     t0 = time.time()
     out = bytearray()
     kept = under = k = 0
@@ -196,7 +152,6 @@ def free_gb(p):
 
 
 def all_pairs():
-    """Action values packed by every worker, from the ledgers on disk."""
     n = 0
     for p in glob.glob(os.path.join(OUT, f".{PREFIX}*.state.json")):
         try:
@@ -294,8 +249,8 @@ if __name__ == "__main__":
     if dropped:
         print(f"rewound {dropped:,} records from an interrupted shard", flush=True)
 
-    # The stride keeps workers in one run apart. Every worker also reads every ledger, so a run with
-    # a different stride does not convert a shard twice.
+    # every worker also reads every ledger, so a run with a
+    # different stride doesnt convert a shard twice
     have = set()
     for other in glob.glob(os.path.join(OUT, f".{PREFIX}*.state.json")):
         try:
@@ -342,8 +297,7 @@ if __name__ == "__main__":
             try:
                 item = q.get(timeout=60)
             except queue.Empty:
-                # the downloader puts None when it finishes, so if it died instead, stop rather
-                # than wait forever
+                # the downloader puts None when it finishes. if it died, stop, dont wait forever
 
                 if not dl.is_alive():
                     print("  the downloader is gone and sent no end marker, stopping",

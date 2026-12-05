@@ -1,12 +1,3 @@
-r"""Build the code dataset a Kaggle TPU training session runs (<KAGGLE_USER>/mayfly-train-code).
-
-It holds train_av.py and the modules it imports, train_xla.py, kaggle_train.py, and train_env.json,
-the main run's settings from autostart.json less the machine specific ones (DROP), which
-kaggle_train.py sets for the TPU. So the TPU trains with the same recipe.
-
-  python chess/make_train_code.py [--upload]
-  env: KAGGLE_USER=<name>  TRAIN_CODE_DIR=<data>/kaggle/train_code
-"""
 import json
 import os
 import shutil
@@ -22,8 +13,8 @@ OUT = os.path.normpath(os.environ.get("TRAIN_CODE_DIR", paths.under("kaggle", "t
 SLUG = f"{os.environ.get('KAGGLE_USER', '')}/mayfly-train-code"
 CODE = ["train_jax.py", "train_xla.py", "train_av.py", "chess_net.py", "data_av.py", "data_packed.py", "pack.py", "pack_av.py",
         "precision.py", "aside.py", "moves.py", "encode.py", "lc0_moves.py", "kaggle_train.py", "pidfile.py",
-        "kaggle_kernel.py",                   # the spare cores' labeller (kaggle_train.start_labelling)
-        "paths.py"]                           # data locations, imported by the modules above
+        "kaggle_kernel.py",                   # the spare cores labeller
+        "paths.py"]
 DROP = {"CKPT_DIR", "DP_DOWN_KEYS", "COMPILE", "PRECISION", "RESUME", "VERSION_DIR", "SHARDS"}
 
 

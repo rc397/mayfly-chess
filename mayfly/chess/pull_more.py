@@ -1,17 +1,8 @@
-"""More style data. Extends the over-the-board roster (pgnmentor) with solid positional players, and
-pulls Lichess rapid and classical games for a curated solid roster. Only rapid and classical, since
-bullet and blitz games are noise for a style head. Sharp attacking players are left out on purpose,
-since they would not fit a defensive style. Network and light CPU only.
-
-  python chess/pull_more.py
-Output: chess/gm_pgn/{Player}.pgn (OTB)  and  chess/gm_pgn/lichess_{handle}.pgn (rapid+classical)
-"""
 import os, time, urllib.request, zipfile, io
 HERE = os.path.dirname(os.path.abspath(__file__))
 GM_DIR = os.path.join(HERE, "gm_pgn"); os.makedirs(GM_DIR, exist_ok=True)
 UA = "Mozilla/5.0 (mayfly-chess-research)"
 
-# over-the-board (pgnmentor) additions, solid positional players by last name (404 misses are logged)
 OTB_MORE = ["Giri", "So", "Aronian", "Svidler", "Navara", "Almasi", "Nisipeanu", "Shankland",
             "Radjabov", "Vitiugov", "Harikrishna", "Eljanov", "Tomashevsky", "Jakovenko",
             "Wojtaszek", "Kasimdzhanov", "Movsesian", "Onischuk", "Bologan", "Avrukh", "Andreikin",
@@ -19,7 +10,6 @@ OTB_MORE = ["Giri", "So", "Aronian", "Svidler", "Navara", "Almasi", "Nisipeanu",
             "Gujrathi", "Inarkiev", "Matlakov", "Najer", "Smirin", "Kozul", "Fridman", "Berkes",
             "Lupulescu", "Bu", "Yu", "Wang", "Gawain"]
 
-# Lichess handles to try (rated rapid and classical), a curated list of solid players.
 LICHESS = ["TRadjabov", "AnishGiri", "AnishOnYoutube", "GMWSO", "GMWesleySo", "Vitiugov_N",
            "LeinierDP", "Zhigao", "SergeyKarjakin", "ChokoBars", "VladimirKramnik", "LevonAronian",
            "HarikrishnaP", "ViditChess", "YuYangyi", "WangHao", "BuXiangzhi", "Eljanov",

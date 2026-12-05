@@ -1,18 +1,3 @@
-r"""Measure whether the action-value shard loader can keep up with training.
-
-Runs the AV loader alone and reports batches a second end to end, against TARGET, the rate the
-trainer needs (AV_BSZ=96 and POL_BSZ=32 a step at 475 positions a second is 3.71 steps a second).
-The parts are also timed separately.
-
-  draw        pool management and the read from the memory-mapped shards
-  build       unpacking the packed records into the arrays a step wants
-  to-device   the six host-to-device transfers
-
-Keep runs short while training, since it reads the same disk.
-
-  python chess/loader_bench.py [BATCHES] [BATCH_SIZE]
-  env: SHARDS=<data>/shards
-"""
 import os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
@@ -58,7 +43,6 @@ if __name__ == "__main__":
     print(f"  AV loader end to end: {rate:>7.1f} batches a second "
           f"({rate/TARGET:.1f}x what the trainer needs)")
 
-    # the parts, on the producing side, without the queue
     t_draw = timed(av._draw, 200)
     rows = av._draw()
     t_build = timed(lambda: batch_tensors_av(rows), 200)
@@ -82,7 +66,7 @@ if __name__ == "__main__":
     tot = (t_draw + t_build + (t_to if t_to == t_to else 0)) * 1000
     print(f"  {'one batch, all parts':<26} {tot:>11.3f} {1000/max(tot,1e-9):>11.1f}")
 
-    # A refill is the expensive event, so report how often it happens and what it costs.
+    # a refill is the expensive event, so report how often it happens and what it costs
     t0 = time.perf_counter()
     av._refill()
     t_refill = time.perf_counter() - t0

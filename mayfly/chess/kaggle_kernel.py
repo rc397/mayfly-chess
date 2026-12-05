@@ -1,21 +1,5 @@
-# Deep labels for a batch of hard positions on one Kaggle session. kaggle_label.py writes a copy of this file with
-# its batch in LINES (or a dataset file named in LINES_FILE) and its id in BATCH, and pushes it as a private notebook.
-# colab_worker.py runs the same file on Colab.
-#
-# It downloads Stockfish 19 and runs one single-thread engine per core the session really has (cgroup quota and
-# affinity respected), labelling hard_positions.py lines ("FEN|uci|kind|best") as deep_label.py's second job does.
-# A check line first measures MayFly's own move alone, and if that move is within GAP of the best the position is
-# labelled as a normal one. Normal positions get the MULTIPV best moves to at least MIN_DEPTH, and mistakes the
-# MISTAKE_MULTIPV best to at least MISTAKE_DEPTH, plus MayFly's own move when the top moves leave it out. Each search
-# runs its node budget first, then a second search to the minimum depth, which starts where the first stopped since
-# the hash still holds it. NODE_CAP_X only stops a search no session could finish, which is then marked "capped".
-#
-# It writes what Stockfish said, not training rows. results.jsonl has a line per position with its index and each
-# move's UCI, score (centipawns or mate, side to move) and depth, and kaggle_label.py turns them into rows with the
-# repo's encoder. Kaggle stops a notebook at about nine hours, so at TIME_BUDGET the engines stop, the results written
-# so far stay, the summary is saved, and unreached positions go back on the queue. Time left over after the batch is
-# spent deepening the shallowest positions one ply at a time, each pass writing another record ("deepened", its
-# target depth), and the deepest record of each position is kept.
+# kaggle_label.py writes a copy of this file with its batch in LINES and its id in
+# BATCH and pushes it as a private notebook. colab_worker.py runs the same file
 import json
 import multiprocessing as mp
 import os
@@ -28,7 +12,6 @@ import urllib.request
 
 
 def cpus():
-    """The cores this session really has, the scheduler's affinity capped by a cgroup CPU quota if one is set."""
     n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
     try:
         quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
@@ -53,9 +36,9 @@ BATCH = "__BATCH__"
 NODES = 24_000_000
 CHECK_NODES = 1_500_000
 GAP = 0.05
-MULTIPV = 10        # the ten best moves
+MULTIPV = 10
 MIN_DEPTH = 35
-MISTAKE_MULTIPV = 5    # MayFly's mistakes get the top five at depth 40 at least
+MISTAKE_MULTIPV = 5    # mayflys mistakes get the top five at depth 40 at least
 MISTAKE_DEPTH = 40
 NODE_CAP_X = 512       # 12.3B nodes at 24M, about a whole session of one core
 HASH = 512
@@ -64,10 +47,8 @@ TIME_BUDGET = 8 * 3600 + 30 * 60
 K_CHESSBENCH = 0.00368208
 URL = "https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz"
 LINES = r"""__LINES__""".splitlines()
-# A big batch comes as a file, since Kaggle refuses a notebook of over about a megabyte. kaggle_label.py puts the
-# batch in its batches dataset as <batch>.txt, attaches the dataset and names the file here instead of filling LINES.
-# Kaggle may unpack an uploaded .gz on its side, so the name is looked for with and without .gz, and gzip is detected
-# by its first two bytes.
+# a big batch comes as a file, kaggle refuses a notebook of over about a megabyte.
+# kaggle may unpack an uploaded .gz, so look for the name with and without .gz
 LINES_FILE = "__LINES_FILE__"
 INPUT = "/kaggle/input"
 if not LINES_FILE.startswith("__"):
@@ -104,7 +85,6 @@ def find_stockfish():
 
 
 def win_prob(score):
-    """deep_label.win_prob on a score already from the side to move, ChessBench's curve with a mate as certain."""
     if score.is_mate():
         return 1.0 if score.mate() > 0 else 0.0
     import math
@@ -118,13 +98,11 @@ def pack(move, score, depth):
 
 
 def hash_mb():
-    """HASH MB an engine, or less when the session's memory would not hold one per worker with half of it to spare."""
     ram = ram_mb()
     return min(HASH, max(64, ram // (2 * WORKERS))) if ram else HASH
 
 
 def machine():
-    """What the session runs on, for the summary."""
     info = {"cores": WORKERS, "ram_gb": round(ram_mb() / 1024, 1), "hash_mb": hash_mb()}
     try:
         for line in open("/proc/cpuinfo"):
@@ -158,10 +136,6 @@ def _engine():
 
 
 def search(eng, b, k, nodes, root_moves=None, min_depth=None):
-    """MultiPV k at `nodes`, then a second search to `min_depth` if any line is short of it.
-
-    The second search is capped at NODE_CAP_X times the budget, and the hash lets it start where the first
-    stopped. min_depth defaults to MIN_DEPTH. Returns (the lines, capped)."""
     min_depth = MIN_DEPTH if min_depth is None else min_depth
     import chess.engine
     kw = {"multipv": k}
@@ -177,7 +151,6 @@ def search(eng, b, k, nodes, root_moves=None, min_depth=None):
 
 
 def label(i):
-    """One queue line as (index, record or None). A record is {"i", "moves"} or {"i", "cleared"}."""
     global _eng
     import chess
     import chess.engine
@@ -234,17 +207,11 @@ def label(i):
 
 
 def depth_of(rec):
-    """A record's depth, the shallowest of its moves."""
     d = [m[3] for m in rec.get("moves") or [] if m[3] is not None]
     return min(d) if d else 0
 
 
 def deepen(task):
-    """Search a labelled position again from scratch to `target`, returning (index, record).
-
-    The same moves label() gave it, the ten best plus MayFly's own when they leave it out, each to the target
-    depth (NODE_CAP_X times the budget at most). The record carries "deepened" set to target, and "capped" when
-    it fell short."""
     global _eng
     import chess
     import chess.engine
@@ -288,7 +255,6 @@ def deepen(task):
 
 
 def work(t0):
-    """The batch, then the time left on its shallowest positions. Returns (positions done, counts)."""
     done, counts, depth = 0, {}, {}
     with open(os.path.join(OUT, "results.jsonl"), "w", encoding="utf-8") as fh:
         pool = mp.Pool(WORKERS)

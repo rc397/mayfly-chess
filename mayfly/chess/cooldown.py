@@ -1,22 +1,3 @@
-"""Make a release candidate by cooling a copy of the main run's learning rate to near zero.
-
-The main run holds a constant learning rate. At a milestone it is paused at a save, a copy is trained
-with the rate falling on a half cosine to near zero over roughly 20 to 40 hours, and the main run then
-resumes from its own state. The cooled copy is the candidate. The copy is train_av.py (COOL_FROM,
-COOL_STEPS and COOL_FLOOR set the schedule) in its own folder with its own copy of versions.json, so it
-can never freeze a version. It uses the main run's settings from autostart.json, a fresh DATA_SEED, and
-ends on a validation step.
-
-    PAUSE=1 python chess/cooldown.py      pause the main run at its next save, cool a copy, resume it
-    python chess/cooldown.py              the same, with the main run already paused (chess/training.paused)
-    COOL_TEST=1 python chess/cooldown.py  a short test beside the live trainer at a small batch
-    env COOL_HOURS=30 (or COOL_STEPS), COOL_FLOOR=0.01, COOL_SEED=20261006, OUT
-
-Writes OUT/<stamp>/ with the copy's checkpoints and log, v5_raw.pt (the starting weights) and
-v5_cooled.pt (the final weights) in the release checkpoint format. A real run also writes
-OUT/next_candidate.json, which a release step can use once in place of the main run's best checkpoint.
-Rerun the same command to resume after a crash.
-"""
 import hashlib
 import json
 import math
@@ -41,7 +22,6 @@ MARK = os.path.join(OUT, "paused_by_cooldown.txt")
 CURRENT = os.path.join(OUT, "current_test.json" if TEST else "current.json")
 NEXT = os.path.join(OUT, "next_candidate.json")
 TAG = "cooltest" if TEST else "cool"
-# the small batch the test runs at, beside the live trainer on the same GPU
 TEST_ENV = {"POL_BSZ": "8", "AV_BSZ": "8", "VAL_EVERY": "500", "VAL_BATCHES": "4", "SAVE_EVERY": "0",
             "HEARTBEAT": "100"}
 TEST_STEPS = int(E("COOL_TEST_STEPS", 1000))
@@ -76,9 +56,6 @@ def md5(path):
 
 
 def steps_an_hour(ck_dir):
-    """The main run's recent iterations per hour, the median over its last ten validation gaps.
-
-    t resets at every restart, so only gaps within one run count."""
     try:
         hist = json.load(open(os.path.join(ck_dir, "hist_mayfly.json"), encoding="utf-8"))
     except (OSError, ValueError):
@@ -89,10 +66,6 @@ def steps_an_hour(ck_dir):
 
 
 def pause_main(ck_dir):
-    """Pause the main run at a save, so nothing trained is lost.
-
-    training.paused stops supervise.py restarting it, and the trainer is stopped right after its next
-    resume checkpoint."""
     last = os.path.join(ck_dir, "ckpt_mayfly_last.pt")
     t_pause = time.time()
     with open(PAUSED, "w", encoding="utf-8") as fh:
@@ -132,7 +105,6 @@ def resume_main():
 
 
 def export(src, dst, cfg, note):
-    """Save the weights, iteration, last validation and config, the release checkpoint format."""
     import torch
     ck = torch.load(src, map_location="cpu", weights_only=False)
     v = (ck.get("hist") or [{}])[-1]
@@ -197,8 +169,8 @@ def main():
         say(f"training the cooled copy to iteration {st['iters']:,}")
         script = os.path.join(HERE, "train_av.py")
         if TEST:
-            # supervise.py kills the younger of two processes named train_av.py, and the test runs
-            # beside the live one, so it runs the same code under another name
+            # supervise.py kills the younger of two processes named train_av.py, and
+            # the test runs beside the live one, so same code under another name
             script = os.path.join(HERE, "_cooltest_trainer.py")
             shutil.copy(os.path.join(HERE, "train_av.py"), script)
         with open(os.path.join(d, f"train_{TAG}.log"), "a", encoding="utf-8") as fh:

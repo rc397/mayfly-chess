@@ -1,13 +1,3 @@
-"""Label repertoire positions with Stockfish in the same rich format as gen_chess_rich.
-
-Reads the unique FENs that filter_twic_repertoire.py pulled from master games in a chosen set of
-openings, and writes best move, eval, top-K action values and positional features for each. Runs
-parallel single-threaded Stockfish workers. Each worker skips FENs it already labelled, so an
-interrupted run resumes.
-
-    python chess/annotate_fens.py [MOVETIME=0.20] [WORKERS=14] [TOPK=5] [CAP=0]
-    input chess/repertoire_fens.txt, output chess/rich/rich_rep_<wid>.jsonl, CAP=0 means every FEN
-"""
 import os, sys, json, time
 import chess, chess.engine
 from multiprocessing import Process
@@ -22,7 +12,7 @@ TOPK     = int(sys.argv[3]) if len(sys.argv) > 3 else 5
 CAP      = int(sys.argv[4]) if len(sys.argv) > 4 else 0          # 0 = annotate every FEN
 PV = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
 
-def features(board):                                            # identical to gen_chess_rich.features
+def features(board):
     def material(c):
         return sum(PV[p.piece_type] for p in board.piece_map().values()
                    if p.color == c and p.piece_type != chess.KING)
@@ -48,7 +38,7 @@ def features(board):                                            # identical to g
                         int(len(board.pieces(chess.BISHOP, chess.BLACK)) >= 2)],
     }
 
-def label(eng, board):                                          # identical rich record to gen_chess_rich
+def label(eng, board):
     info = eng.analyse(board, chess.engine.Limit(time=MOVETIME), multipv=TOPK)
     if isinstance(info, dict):
         info = [info]
@@ -103,7 +93,7 @@ if __name__ == "__main__":
         step = max(1, len(fens) // CAP)
         fens = fens[::step][:CAP]                              # spread the sample across all games/years, not just the earliest
     print(f"annotate RICH (repertoire): {len(fens)} FENs | {WORKERS} workers | movetime {MOVETIME}s | topk {TOPK}", flush=True)
-    procs = [Process(target=worker, args=(w, fens[w::WORKERS])) for w in range(WORKERS)]   # strided partition
+    procs = [Process(target=worker, args=(w, fens[w::WORKERS])) for w in range(WORKERS)]
     for p in procs: p.start()
     for p in procs: p.join()
     print("annotate RICH DONE -> chess/rich/rich_rep_*.jsonl", flush=True)
