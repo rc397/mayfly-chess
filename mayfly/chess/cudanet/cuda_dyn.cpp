@@ -1,4 +1,3 @@
-// See cuda_dyn.h. LoadLibraryExW and GetProcAddress for the four CUDA libraries, once per process.
 #include "cuda_dyn.h"
 
 #ifndef NOMINMAX
@@ -40,7 +39,7 @@ std::wstring env(const wchar_t* name)
     return v;
 }
 
-// MAYFLY_CUDA_BIN (may be a ';' list), then the CUDA 12.8 install, then TORCH_LIB and the running torch's lib
+// MAYFLY_CUDA_BIN first, then the CUDA 12.8 install, then TORCH_LIB and the running torchs lib
 std::vector<std::wstring> search_dirs()
 {
     std::vector<std::wstring> dirs;
@@ -82,7 +81,6 @@ struct Loaded {
     std::wstring path;
 };
 
-// the first search directory holding the file, with its own dependencies looked for beside it
 Loaded load_from_dirs(const wchar_t* file)
 {
     // already loaded (by a torch beside us), so share that copy rather than load a second runtime
@@ -123,8 +121,8 @@ Loaded load_driver()
     return Loaded{h, std::wstring(), std::wstring(buf, n)};
 }
 
-// NVRTC opens nvrtc-builtins64_XY.dll only when it first compiles. Load it now from nvrtc's own directory so the
-// later load by name finds the module already in the process.
+// NVRTC opens its builtins dll only when it first compiles. load it
+// now from nvrtcs own directory so the later load by name finds it
 void preload_nvrtc_builtins(const std::wstring& dir)
 {
     WIN32_FIND_DATAW fd;
@@ -178,7 +176,6 @@ Cuda load_all()
     CUDANET_NVRTC_FNS(CUDANET_RESOLVE)
 #undef CUDANET_RESOLVE
 
-    // the handles stay loaded for the life of the process
     return c;
 }
 
@@ -186,7 +183,8 @@ Cuda load_all()
 
 Cuda& cuda()
 {
-    // a function static, built once, thread safe, and built again on the next call if the first attempt threw
+    // function static, built once, thread safe. built
+    // again on the next call if the first attempt threw
     static Cuda c = load_all();
     return c;
 }

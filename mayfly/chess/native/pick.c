@@ -1,20 +1,5 @@
-/* The arithmetic of mcts.MCTS._pick_fast in C, the same float32 numbers bit for bit.
-
-   The selection v4 and v5 play (q_init, puct_v) spends most of the tree's CPU in about twenty-five numpy
-   calls a pick. This does the same arithmetic in one pass. It is a speedup that may reach sealed versions
-   only because it changes no number. Every operation below is the numpy one, in the same order, each
-   rounded to float32, and harness.py proves it (stub and real network, v1 to v4 and the v5 defaults).
-
-   What makes it exact.
-   - A Python float meeting a float32 array is cast to float32 first (NumPy 2's weak scalars, NEP 50), so
-     every scalar arrives here as a double and is cast with (float), round to nearest.
-   - float arithmetic on x86-64 is SSE, one rounding per operation, and nothing may be contracted into a
-     fused multiply-add. MSVC's /fp:precise does not contract (setup.py), GCC needs -ffp-contract=off.
-   - sqrtf is IEEE correctly rounded, like np.sqrt on float32. np.maximum(t, 0) keeps NaN and -0.0, and so
-     does (t < 0 ? 0 : t).
-   - np.argmax returns the first NaN if there is one, otherwise the first maximum.
-
-   The forcing branch, the q_floor and every other selection stay in Python (_pick_fast falls back). */
+/* same float32 numbers as mcts.MCTS._pick_fast bit for bit.
+ * every operation is the numpy one, in the same order */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <math.h>
@@ -32,8 +17,7 @@ static int get_f32(PyObject *o, Py_buffer *b, Py_ssize_t n)
     return 0;
 }
 
-/* pick(N, W, P, Q0, V2, n0, c1, c2x2, sqrtN, logN1, grow) -> (edge, q of that edge)
-   grow <= 0 means explore_growth is off (the factor is not applied at all, as in Python). */
+/* grow <= 0 means explore_growth is off */
 static PyObject *pick(PyObject *self, PyObject *args)
 {
     PyObject *oN, *oW, *oP, *oQ, *oV;

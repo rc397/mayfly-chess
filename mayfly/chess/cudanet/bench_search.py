@@ -1,24 +1,3 @@
-r"""The same C++ search (mayfly_cppsearch, v5's sealed settings) on the LibTorch trace and on the hand-tuned CUDA net,
-one network per process. A .cnw path in the trace's place makes the tree on the CUDA net (cpp/pyext.cpp, a build with
-MAYFLY_CUDANET). Prints evaluations, visits and time a search and the chosen moves, and appends a JSON line to --out.
-
-  python bench_search.py NET(.cuda.ts|.cnw) --ckpt CKPT [--visits 1600] [--positions 24] [--batch 48] [--out X.jsonl]
-      [--warm 1] [--prof] [--pipeline 0|1|2] [--dump X.json]
-  env CPPSEARCH_DIR = the folder of the mayfly_cppsearch build to use
-
-  --warm N      warm-up searches before the timed ones (the first N positions). --warm 0 with --positions P warms on
-                all P, so every batch size's CUDA graph is captured before the clock starts
-  --prof        the search's own timers (settings "_prof") and the CUDA net's, printed as milliseconds a batch
-  --pipeline N  MCTS's pipeline key in the C++ tree, 0 is the v1 to v6 search
-  --dump X      every search's root statistics, chosen move and principal variation, for a bit-identity check
-
-A C++ module only loads beside the torch it was linked against, so build against the torch you run.
-  venv     python -m venv, then pip install torch==2.10.0+cu128 (download.pytorch.org/whl/cu128), numpy and chess
-  kit      a folder whose include and cuda\include point at the venv's torch\include and the CUDA headers, and whose
-           lib holds the venv's torch, torch_cpu, torch_cuda, c10 and c10_cuda .lib files and cudart.lib
-  build    set TORCH_KIT=<kit> and OUT=<a folder outside the repo>, then cmd /c chess\cpp\build_rig.bat
-  run      CPPSEARCH_DIR=<OUT> <venv>\Scripts\python.exe bench_search.py ...
-"""
 import argparse
 import hashlib
 import json
@@ -37,7 +16,6 @@ import mcts  # noqa: E402
 import mcts_cpp  # noqa: E402
 import test_cudanet  # noqa: E402
 
-# the tree's own timers (seconds) and the CUDA net's (milliseconds, counts), as t.prof() names them
 TREE_PARTS = ("descend", "leaf", "encode", "net", "submit", "collect", "expand")
 NET_PARTS = ("net_h_stage", "net_h_queue_upload", "net_h_queue_pass", "net_h_queue_tail", "net_h_wait", "net_h_out",
              "net_g_upload", "net_g_pass", "net_g_post", "net_g_download")
@@ -60,7 +38,7 @@ def main():
     if mcts_cpp.mayfly_cppsearch is None:
         raise SystemExit(f"no mayfly_cppsearch: {mcts_cpp.IMPORT_ERROR}")
     fens = test_cudanet.positions(max(a.positions, 48), a.seed)[:a.positions]
-    # v5's settings for the C++ tree's cfg, read off an MCTS on the CPU (the card's memory is for the net)
+    # on the cpu, the cards memory is for the net
     tree = mcts.MCTS(export_ts.load_v5(a.ckpt, "cpu"), device="cpu")
     tree.batch = a.batch
     cfg = mcts_cpp._settings(tree)

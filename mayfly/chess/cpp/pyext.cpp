@@ -1,19 +1,3 @@
-// mayfly_cppsearch, the C++ tree (search2.h) as a Python extension.
-//
-//   t = mayfly_cppsearch.Tree(settings_dict, evaluate, tb=None, ts=None, device="cuda", graph=True)
-//       ts is an export_ts.py trace. The network then runs in C++ (LibTorch build) and evaluate is unused.
-//   evaluate(B, wide, ids, cast, hm, ep, I, M, widths) -> (pol, val, qv), each bytes-like float32
-//       ids int64 B*64, cast float32 B*4, hm int64 B, ep int64 B, I int64 B*wide, M uint8 B*wide, widths int32 B
-//       pol B*wide (logits cut to each row's legal moves), val B, qv B*wide
-//   t.reset(); carried = t.begin(fen, [uci, ...], reuse); t.discount(d, q0); t.needs_eval(); t.expand_root()
-//   code = t.step(target, deadline)      0 batch, 1 nothing gathered, 2 saturated. deadline is time.time() or -1
-//   t.choose() -> index or -1; t.root() -> dict; t.pv(first, depth) -> [uci]; t.tree_nodes(); t.stats() -> dict
-//   With settings "pipeline" (MCTS's key, 0 off), t.finish() backs up the batch still on the card, t.held() gives
-//   its held collisions and t.in_flight() says whether one is out. With settings "_prof" 1, t.prof() gives a dict
-//   of seconds by part of a step, and the network's own timers (the CUDA net's milliseconds).
-//
-// step() lets go of the GIL while it walks the tree and takes it back only for the network callback, so a ponder
-// running in a thread leaves the engine's main thread free between batches, as the Python search does.
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
@@ -31,7 +15,7 @@ using namespace mayfly2;
 
 namespace {
 
-struct PyError : std::exception {};   // a Python exception is set (or saved) and must reach the caller
+struct PyError : std::exception {};   // a python exception is set and must reach the caller
 
 class PyNet : public Net {
 public:
@@ -52,14 +36,13 @@ public:
 
     void evaluate(const Batch& in, Out& out) override
     {
-        if (inner_) {               // the network in C++ (LibTorch), no Python and no GIL
+        if (inner_) {               // net in c++, no python and no GIL
             inner_->evaluate(in, out);
             return;
         }
         call(in, out);
     }
 
-    // the pipeline's halves, the C++ network's own or the callback run at collect
     void submit(const Batch& in) override
     {
         if (inner_) inner_->submit(in);
@@ -85,7 +68,6 @@ public:
         return inner_ ? inner_->timers() : std::vector<std::pair<std::string, double>>();
     }
 
-    // the Python callback, under the GIL
     void call(const Batch& in, Out& out)
     {
         PyGILState_STATE g = PyGILState_Ensure();
@@ -114,8 +96,7 @@ public:
         PyGILState_Release(g);
     }
 
-    // MCTS._tb_value through the Python callable tb(fen) -> None or float. A failure there is a miss, as
-    // _tb_value itself treats a failed probe.
+    // a failed probe is a miss
     bool tb(const std::string& fen, double& value) override
     {
         if (!tb_) return false;
@@ -192,8 +173,8 @@ int Tree_init(TreeObject* self, PyObject* args, PyObject*)
         const char* ts = PyUnicode_AsUTF8(tsobj);
         if (!ts) return -1;
         std::string tsp(ts);
-        // The hand-tuned CUDA net (chess/cudanet) takes a .cnw weight file in the trace's place. Its numbers are
-        // not the LibTorch trace's, so only a version sealed for it may pass one.
+        // cudanets numbers are not the LibTorch traces,
+        // only a version sealed for it may pass a .cnw
         if (tsp.size() > 4 && tsp.compare(tsp.size() - 4, 4, ".cnw") == 0) {
 #ifdef MAYFLY_CUDANET
             try {
@@ -515,7 +496,7 @@ PyMODINIT_FUNC PyInit_mayfly_cppsearch(void)
         Py_DECREF(m);
         return nullptr;
     }
-    // the settings this build reads beyond milestone 2's, so mcts_cpp.covers() can tell an older build
+    // so mcts_cpp.covers() can tell an older build
     if (PyModule_AddIntConstant(m, "CACHE_EVICT", 1) < 0) {
         Py_DECREF(m);
         return nullptr;

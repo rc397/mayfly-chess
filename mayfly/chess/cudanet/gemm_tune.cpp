@@ -1,33 +1,5 @@
-// cuBLASLt algorithm autotuning for the products (MAYFLY_CUDANET_TUNE). See gemm.h.
-//
-// gemm.cpp takes cuBLASLt's first heuristic algorithm for each plan. With MAYFLY_CUDANET_TUNE=1 the first eager call
-// of each plan (rows, out, in, mode, bias, alignment) gathers many candidates instead (the best-fit heuristic with 64
-// results, and the heuristic limited to each algorithm id, 16 results each), times every one on the call's own X and
-// W into a scratch output, as a CUDA graph of products (the way the search replays them) each after a write of twice
-// the L2 (so W comes from memory, as every layer's weights do in a real pass, with the flush's cost taken off),
-// and keeps the fastest. MAYFLY_CUDANET_TUNE=2 adds a sweep of the configurable variants that cublasLtMatmulAlgoCheck
-// accepts (tile, stages, split-K and its reduction scheme, CTA swizzle, custom option), at most MAYFLY_CUDANET_TUNE_MAX
-// of them (400). MAYFLY_CUDANET_TUNE_FLUSH=0 times without the flush (a warm L2), and MAYFLY_CUDANET_TUNE_LOG=0 keeps the
-// one line a tuned plan prints to stderr quiet. f16 outputs keep the reduction rule of gemm.cpp (split-K partial sums
-// in the compute type, never in the f16 output).
-//
-// The choice. A short screen of every candidate, then the heuristic's pick and the six best in 8 interleaved rounds.
-// The heuristic's pick stays unless the best median is at least 2% faster and it won at least 6 of the 8 rounds pair
-// by pair. Another process on the card makes the timings nonsense, so a choice counts only when the card looked quiet
-// (the median round within 20% of the fastest, for both). Otherwise this process keeps the heuristic's pick, nothing
-// is saved and the next process tunes again.
-//
-// The cache. The choices persist in one text file per GPU name, compute capability, SM count, driver (the CUDA driver
-// version and, when NVML loads, the display driver's), cuBLASLt version, cudart version and workspace size, kept in
-// %LOCALAPPDATA%\mayfly_cudanet\gemm_tune_<sha1 of that identity>.txt, or MAYFLY_CUDANET_TUNE_FILE. So the tuning is
-// paid once per machine and library. cuBLASLt documents that an algorithm descriptor may be stored as bytes and reused
-// with the same library version. Each one read back is checked again with cublasLtMatmulAlgoCheck. An entry tuned at
-// level 2 serves level 1 too. Several processes may share the file, since a save merges with what is there and
-// replaces the file in one rename.
-//
-// Graph capture. Timing syncs the stream, so it runs only while the stream is not capturing. CudaNet runs every batch
-// size eagerly before it captures it, so every plan is tuned in that eager pass. During a capture only the cache is
-// read (host work). Any failure keeps the heuristic's algorithm and never fails the product.
+// with MAYFLY_CUDANET_TUNE=1 the first eager call of each plan times many
+// candidates on the calls own X and W, not just cuBLASLts first heuristic pick
 #include "gemm.h"
 
 #ifndef NOMINMAX
@@ -66,9 +38,8 @@ constexpr int kPerIdAlgos = 16;    // results asked for per algorithm id
 constexpr int kFinalists = 6;      // re-timed after the screen, beside the heuristic's pick
 constexpr int kRounds = 8;         // final rounds, and the winner must beat the heuristic's pick in 3 of 4
 constexpr double kMargin = 0.98;   // another algorithm must beat the heuristic's pick by 2%
-constexpr double kQuiet = 1.20;    // a quiet card: each finalist's median round within 20% of its fastest
+constexpr double kQuiet = 1.20;    // a quiet card has each finalists median round within 20% of its fastest
 
-// the cuBLASLt calls only the tuner needs, from the cublasLt64_12.dll that cuda_dyn loaded
 struct LtTune {
     decltype(&::cublasLtMatmulAlgoGetIds) getIds = nullptr;
     decltype(&::cublasLtMatmulAlgoInit) init = nullptr;
@@ -113,8 +84,7 @@ int env_int(const char* name, int fallback)
     return (e && e[0]) ? std::atoi(e) : fallback;
 }
 
-// ---------------------------------------------------------------------------------------------------- the cache
-// the display driver's version through NVML (System32, or NVSMI on old drivers), empty when NVML is not there
+// display driver version through NVML, empty when NVML isnt there
 std::string display_driver()
 {
     HMODULE h = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -136,7 +106,6 @@ std::string display_driver()
     return out;
 }
 
-// what a tuned choice is valid for (the current device), built once per device and workspace size
 std::string identity(size_t ws_bytes)
 {
     Cuda& c = cuda();
@@ -179,7 +148,7 @@ struct Entry {
     std::string what;   // the configuration in words, for people reading the file
 };
 
-// one file per identity, keyed by "rows out in mode bias align"
+// one file per identity, keyed by rows out in mode bias align
 struct Store {
     std::string ident;
     fs::path path;
@@ -206,7 +175,6 @@ bool parse_algo(const std::string& s, cublasLtMatmulAlgo_t& a)
     return true;
 }
 
-// the entries of the file at path when its identity line is ident
 std::map<std::string, Entry> read_file(const fs::path& path, const std::string& ident)
 {
     std::map<std::string, Entry> out;
@@ -230,7 +198,7 @@ std::map<std::string, Entry> read_file(const fs::path& path, const std::string& 
     return out;
 }
 
-// merged with what other processes wrote, then replaced in one rename. Failures only lose the cache.
+// merged with what other processes wrote, then replaced in one rename. failures only lose the cache
 void save(Store& s)
 {
     std::map<std::string, Entry> merged = read_file(s.path, s.ident);
@@ -257,7 +225,6 @@ void save(Store& s)
     if (ec) fs::remove(tmp, ec);
 }
 
-// the store of the current device and workspace size, read from disk on first use (call with g_mu held)
 Store& store_for(size_t ws_bytes)
 {
     static std::map<std::string, Store> stores;
@@ -271,8 +238,6 @@ Store& store_for(size_t ws_bytes)
     return stores.emplace(ident, std::move(s)).first->second;
 }
 
-// ---------------------------------------------------------------------------------------------------- timing
-// one product on the call's X and W into the scratch output S (also C, so the residual mode adds into S)
 struct Bench {
     cublasLtHandle_t lt;
     cublasLtMatmulDesc_t desc;
@@ -281,8 +246,8 @@ struct Bench {
     void* S;
     void* ws;
     cudaStream_t stream;
-    // written before each timed product so W and X come from memory, as each layer's weights do in a real pass
-    // (back to back on the same W would time a warm L2, 4 MB on an RTX 3070 and 48 MB on an RTX 5070 Ti)
+    // written before each timed product so W and X come from memory like in
+    // a real pass. back to back on the same W would time a warm L2
     void* flush = nullptr;
     size_t flush_bytes = 0;
 
@@ -292,8 +257,7 @@ struct Bench {
     }
 };
 
-// n products back to back as one graph, each after the L2 flush, null when the algorithm fails. One eager call comes
-// first, which loads the kernel and refuses a bad configuration outside any capture. A null algo times the flushes alone.
+// one eager call first, it loads the kernel and refuses a bad configuration outside any capture
 cudaGraphExec_t make_graph(const Bench& c, const cublasLtMatmulAlgo_t* algo, size_t wsz, int n)
 {
     Cuda& cu = cuda();
@@ -319,8 +283,6 @@ cudaGraphExec_t make_graph(const Bench& c, const cublasLtMatmulAlgo_t* algo, siz
     return x;
 }
 
-// ms a product, the fastest of `launches` timed launches of a graph of n products, less `less` ms (the flush),
-// or a huge number on failure
 double time_graph(cudaGraphExec_t x, int n, int launches, cudaStream_t s, cudaEvent_t a, cudaEvent_t b,
                   double less = 0.0)
 {
@@ -439,7 +401,6 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     const cudaDataType_t dtype = f16_out ? CUDA_R_16F : CUDA_R_32F;
     const cublasComputeType_t ctype = acc16 ? CUBLAS_COMPUTE_16F : CUBLAS_COMPUTE_32F;
     const cudaDataType_t stype = acc16 ? CUDA_R_16F : CUDA_R_32F;
-    // the reduction schemes gemm.cpp allows, since f16 outputs never sum split-K parts in the output itself
     const uint32_t red_allowed = f16_out ? (CUBLASLT_REDUCTION_SCHEME_NONE | CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE)
                                          : uint32_t(CUBLASLT_REDUCTION_SCHEME_MASK);
     const std::string k = std::to_string(rows) + " " + std::to_string(out) + " " + std::to_string(in) + " " +
@@ -447,7 +408,7 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
                           std::to_string(align);
     Cuda& cu = cuda();
 
-    // the cache first, host work only, so this is fine even during a capture
+    // cache first, host work only, fine even during a capture
     std::lock_guard<std::mutex> lock(g_mu);
     Store* store = nullptr;
     try {
@@ -474,7 +435,6 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     }
     const auto t0 = std::chrono::steady_clock::now();
 
-    // the candidates, the heuristic's pick first, then best fit, then per algorithm id
     std::vector<Cand> cands;
     add_cand(cands, p.algo, p.ws);
     size_t n_best = 1;
@@ -510,7 +470,7 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
                 if (lt.init(lt_, ctype, stype, CUDA_R_16F, CUDA_R_16F, dtype, dtype, id, &a) != CUBLAS_STATUS_SUCCESS)
                     continue;
                 std::vector<cublasLtMatmulHeuristicResult_t> r(kPerIdAlgos);
-                for (auto& x : r) x.algo = a;   // the id to search, given as an initialised algorithm
+                for (auto& x : r) x.algo = a;
                 int m = 0;
                 if (cu.cublasLtMatmulAlgoGetHeuristic(lt_, p.desc, p.a, p.b, p.d, p.d, pref, kPerIdAlgos, r.data(),
                                                       &m) != CUBLAS_STATUS_SUCCESS)
@@ -524,7 +484,8 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     cu.cublasLtMatmulPreferenceDestroy(pref);
     const size_t n_heur = cands.size();
 
-    // level 2: every configuration AlgoCheck accepts, a fixed random sample when there are too many
+    // level 2 is every configuration AlgoCheck accepts,
+    // a fixed random sample when there are too many
     if (tune_ >= 2) {
         const int kSplits[] = {1, 2, 3, 4, 6, 8, 12, 16};
         std::vector<Cand> sweep;
@@ -583,7 +544,7 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     cu.cudaEventCreateWithFlags(&ea, cudaEventDefault);
     cu.cudaEventCreateWithFlags(&eb, cudaEventDefault);
     Bench b{lt_, p.desc, p.a, p.b, p.d, alpha, beta, W, X, S, ws_, stream_};
-    // the L2 flush: twice the L2, at least 8 MB (MAYFLY_CUDANET_TUNE_FLUSH=0 times a warm L2 instead)
+    // flush twice the L2, at least 8 MB
     if (env_int("MAYFLY_CUDANET_TUNE_FLUSH", 1)) {
         int dev = 0, l2 = 0;
         cu.cudaGetDevice(&dev);
@@ -595,11 +556,10 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
         }
     }
     double base_ms = 1e30, flush_ms = 0.0;
-    size_t timed = 0, pick = 0;   // pick: the chosen candidate (0, the heuristic's, unless another clearly wins)
+    size_t timed = 0, pick = 0;
     int wins = 0;
     bool quiet = false;
     if (ea && eb && cu.cudaMemsetAsync(S, 0, d_bytes, stream_) == cudaSuccess) {
-        // the heuristic's pick sets the graph lengths, about 0.3 ms a screen launch and 1 ms a final one
         if (cudaGraphExec_t g = make_graph(b, &cands[0].algo, cands[0].ws, 8)) {
             time_graph(g, 8, 3, stream_, ea, eb);   // clocks up
             base_ms = time_graph(g, 8, 3, stream_, ea, eb);
@@ -617,7 +577,6 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
                 cu.cudaGraphExecDestroy(g);
             }
         }
-        // the screen: every candidate briefly
         for (Cand& c : cands) {
             if (cudaGraphExec_t g = make_graph(b, &c.algo, c.ws, n_screen)) {
                 time_graph(g, n_screen, 1, stream_, ea, eb);
@@ -626,8 +585,8 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
                 ++timed;
             }
         }
-        // the finals, the heuristic's pick and the best of the screen in interleaved rounds, each scored by its
-        // median round. Only finalists can be picked.
+        // finals in interleaved rounds, each scored by its
+        // median round. only finalists can be picked
         std::vector<size_t> order(cands.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
         std::sort(order.begin() + 1, order.end(), [&](size_t x, size_t y) { return cands[x].ms < cands[y].ms; });
@@ -655,8 +614,8 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
             for (int r = 0; r < kRounds; ++r) wins += t[fi][r] < t[0][r] ? 1 : 0;
             if (cands[order[fi]].ms <= kMargin * base_ms && wins * 4 >= kRounds * 3) pick = order[fi];
         }
-        // a quiet card has the median round within 20% of the fastest, for both (clocks alone move a few percent,
-        // a second process on the card moved them 2 to 10 times). Otherwise the heuristic's pick, not saved.
+        // clocks alone move a few percent, a second process on the card moved them 2 to
+        // 10 times. so a noisy card keeps the heuristics pick and saves nothing
         if (base_ms < 1e29) {
             const double mw = cands[pick].ms;
             const auto& tw = t[pick == 0 ? 0 : fi];
@@ -671,7 +630,7 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     if (b.flush) cu.cudaFree(b.flush);
     cu.cudaFree(S);
     cu.cudaGetLastError();
-    if (timed == 0 || base_ms >= 1e29) return;   // nothing measured, so the heuristic's pick, not saved
+    if (timed == 0 || base_ms >= 1e29) return;
 
     p.algo = cands[pick].algo;
     p.ws = cands[pick].ws;
@@ -683,7 +642,6 @@ void Gemm::tune_plan(Plan& p, const Key& key, const __half* X, const __half* W, 
     e.ms = cands[pick].ms;
     e.heur_ms = base_ms;
     e.what = describe(p.algo);
-    // a busy card (another process on it) times nonsense, so nothing is saved
     if (quiet) {
         store->entries[k] = e;
         try {

@@ -1,30 +1,4 @@
-// MayFly's own tensor core matmul for the trunk's four products (MAYFLY_CUDANET_GEMM).
-// CUDA C for NVRTC, compiled at runtime to a cubin (sm_80 and up, for example sm_86 or sm_120).
-// No host code, no header beyond cuda_fp16.h. The host side is mmgemm.h (the config table there must match the
-// instantiations at the bottom of this file).
-//
-// Y[M, N] = X[M, K] W^T (+ epilogue), X row-major f16, W row-major [N, K] f16 (torch's Linear layout), so both
-// operands run along k. A fragments come from X rows and B fragments from W rows with plain (non transposed)
-// ldmatrix. mma.sync m16n8k16, a cp.async pipeline of ST stages, fragments double buffered in registers.
-// Shared tiles are unpadded rows of BK halves with the 16 byte chunks XOR swizzled by row, so the 8 rows of each
-// ldmatrix land on 8 different 16 byte bank groups (conflict free) and no shared memory is lost to padding.
-//
-// Accumulation (template ACC):
-//   0  fp32 accumulators (the mma's f32 form, which GeForce runs at half the fp16 rate)
-//   1  fp16 accumulators over the whole k (as cuBLASLt's CUBLAS_COMPUTE_16F, MAYFLY_CUDANET_ACC16=2)
-//   2  fp16 accumulators within one k tile of BK, then added into fp32 ones, for the fp16 rate and nearly fp32 accuracy
-// Epilogues (argument epi), all in fp32 from the accumulators:
-//   0  Yh = acc + bias                 (qkv)
-//   1  Yh = gelu(acc + bias)           (ff1, exact erf GELU, so no gelu kernel after it)
-//   2  Yf = Yf + acc + bias            (out and ff2, the residual straight into the f32 stream, in place)
-//   3  Yf = acc + bias
-// bias may be null (no bias).
-//
-// Needs N % BN == 0, K % BK == 0, X, W, Y 16 byte aligned, bias 8 byte aligned. M is any positive count. Rows of the
-// last tile past M are zero filled on load (cp.async with a source size of 0) and never stored.
-// Launch: grid (ceil(M / BM) * (N / BN)), block WM * WN * 32, dynamic shared memory ST * (BM + BN) * BK * 2 bytes
-// (more than 48 KB needs the function attribute set once). Tiles go out in groups of MM_GROUP row tiles per column
-// tile, so the blocks running at once share their W and X tiles in L2.
+// the config table in mmgemm.h has to match the instantiations at the bottom of this file
 
 #include <cuda_fp16.h>
 
@@ -35,7 +9,7 @@ __device__ __forceinline__ unsigned mm_smem(const void* p)
     return (unsigned)__cvta_generic_to_shared(p);
 }
 
-// 16 bytes global to shared, bypassing L1. full == false writes 16 zero bytes and reads nothing.
+// 16 bytes global to shared, bypassing L1. full false writes 16 zero bytes and reads nothing
 __device__ __forceinline__ void mm_cp16(unsigned dst, const void* src, bool full)
 {
     const int n = full ? 16 : 0;
@@ -60,7 +34,7 @@ __device__ __forceinline__ void mm_ldsm4(unsigned& r0, unsigned& r1, unsigned& r
                  : "r"(addr));
 }
 
-// D += A B with fp16 accumulators: d0 = (g, 2c..2c+1), d1 = (g+8, 2c..2c+1) as half2
+// D += A B with fp16 accumulators, d0 = (g, 2c..2c+1), d1 = (g+8, 2c..2c+1) as half2
 __device__ __forceinline__ void mm_mma_h(unsigned* d, const unsigned* a, unsigned b0, unsigned b1)
 {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
@@ -68,7 +42,7 @@ __device__ __forceinline__ void mm_mma_h(unsigned* d, const unsigned* a, unsigne
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-// D += A B with fp32 accumulators: d0 d1 = (g, 2c..2c+1), d2 d3 = (g+8, 2c..2c+1)
+// D += A B with fp32 accumulators, d0 d1 = (g, 2c..2c+1), d2 d3 = (g+8, 2c..2c+1)
 __device__ __forceinline__ void mm_mma_f(float* d, const unsigned* a, unsigned b0, unsigned b1)
 {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
@@ -87,8 +61,7 @@ __device__ __forceinline__ float mm_gelu(float v)
     return v * 0.5f * (1.0f + erff(v * 0.70710678118654752440f));
 }
 
-// the swizzled 16 byte chunk of (row, chunk) in a row of CPR chunks, so 8 consecutive rows at one chunk hit 8
-// different 16 byte bank groups. CPR 4 (BK 32, 64 byte rows) uses chunk ^ ((row >> 1) & 3), CPR 8 (BK 64) chunk ^ (row & 7)
+// swizzled so 8 consecutive rows at one chunk hit 8 different 16 byte bank groups
 template <int CPR>
 __device__ __forceinline__ int mm_swz(int row, int ch)
 {
@@ -117,7 +90,6 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
     const unsigned sA = mm_smem(mm_sh);
     const unsigned sB = sA + ST * A_STAGE;
 
-    // grouped tile order
     const int tiles_m = (M + BM - 1) / BM, tiles_n = N / BN;
     const int pid = blockIdx.x;
     const int per_group = MM_GROUP * tiles_n;
@@ -131,7 +103,6 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int wm = warp % WM, wn = warp / WM;
 
-    // this thread's load chunks, fixed rows and columns, with k moving by BK a tile
     const __half* a_src[A_IT];
     unsigned a_dst[A_IT];
     bool a_ok[A_IT];
@@ -160,10 +131,8 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
         for (int j = 0; j < B_IT; ++j) mm_cp16(sB + stage * B_STAGE + b_dst[j], b_src[j] + k0, true);
     };
 
-    // ldmatrix addresses. A x4: matrices (rows 0-7, k 0-7), (8-15, 0-7), (0-7, 8-15), (8-15, 8-15) = a0..a3, so
-    // lane l gives row l & 15, chunk l >> 4. B x4 over two n tiles: (n 0-7, k 0-7), (0-7, 8-15), (8-15, 0-7),
-    // (8-15, 8-15) = b0 b1 of the first n tile, then of the second: row (l & 7) + (l >> 4) * 8, chunk (l >> 3) & 1.
-    // Every warp tile row starts at a multiple of 16, so the swizzle depends on lane & 7 alone (and on the chunk).
+    // every warp tile row starts at a multiple of 16, so
+    // the swizzle depends on lane & 7 alone (and the chunk)
     unsigned a_row[MT], b_row[NT / 2];
     #pragma unroll
     for (int mi = 0; mi < MT; ++mi) a_row[mi] = (unsigned)((wm * WTM + mi * 16 + (lane & 15)) * ROWB);
@@ -202,7 +171,6 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
                      bbase + b_row[p] + b_col[kk]);
     };
 
-    // prologue, with ST - 1 tiles in flight, the first one landed and its first fragments in registers
     #pragma unroll
     for (int s = 0; s < ST - 1; ++s) {
         if (s < KT) load(s, s);
@@ -257,7 +225,8 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
     }
     mm_wait<0>();
 
-    // epilogue, where a thread holds rows g and g+8 of each 16 row tile and columns 2c and 2c+1 of each 8 column tile
+    // a thread holds rows g and g+8 of each 16 row tile
+    // and columns 2c and 2c+1 of each 8 column tile
     const int g = lane >> 2, c = lane & 3;
     float2 bv[NT];
     #pragma unroll
@@ -301,8 +270,7 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
         }
 }
 
-// One extern "C" kernel per configuration, mm<ACC>_<BM>x<BN>x<BK>_<WM>x<WN>_s<ST>_b<MINB>, MINB the blocks per SM
-// the registers are capped for. Keep in step with mmgemm.cpp.
+// one kernel per configuration, keep in step with mmgemm.cpp
 #define MM_INST(ACC, BM, BN, BK, WM, WN, ST, MINB)                                                            \
     extern "C" __global__ void __launch_bounds__(WM * WN * 32, MINB)                                         \
         mm##ACC##_##BM##x##BN##x##BK##_##WM##x##WN##_s##ST##_b##MINB(                                        \
@@ -312,8 +280,8 @@ __device__ __forceinline__ void mm_body(const __half* __restrict__ X, const __ha
         mm_body<BM, BN, BK, WM, WN, ST, ACC>(X, W, bias, Yh, Yf, M, N, K, epi);                              \
     }
 
-// gemm_bench defines MM_BENCH_ACC (0, 1 or 2) to compile every candidate of one accumulation. NVRTC takes a few
-// seconds a kernel, so the backend compiles only the configurations mmgemm.cpp picks (the list below the #else).
+// NVRTC takes a few seconds a kernel, so the backend
+// only compiles the configurations mmgemm.cpp picks
 #ifdef MM_BENCH_ACC
 #define MM_SET(ACC)                        \
     MM_INST(ACC, 128, 128, 32, 2, 2, 3, 2) \

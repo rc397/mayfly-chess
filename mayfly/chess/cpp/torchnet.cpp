@@ -1,5 +1,3 @@
-// See torchnet.h. Compiled with the LibTorch flags in build_rig.bat (torch 2.10).
-// The backend is net_backend2 in this folder, with the policy cut on the card and one asynchronous read back.
 #include "torchnet.h"
 
 #include <stdexcept>
@@ -12,8 +10,6 @@ class TorchNet : public Net {
 public:
     TorchNet(const std::string& ts, const std::string& device, bool graph) : be_(ts, device, graph) {}
 
-    // netbackend.h's NetBatch is search2.h's Batch field for field. The backend hands back the logits already
-    // cut to each row's legal moves, which is what the tree reads.
     void evaluate(const Batch& in, Out& out) override
     {
         mayfly::NetBatch nb;

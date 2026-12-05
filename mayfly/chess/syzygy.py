@@ -1,22 +1,3 @@
-r"""syzygy downloads and verifies the Syzygy endgame tablebases up to six pieces.
-
-The action-value teacher is weakest in long endgames, and a tablebase gives the exact result for any
-position with six pieces or fewer.
-
-  3-4-5-wdl and 3-4-5-dtz   290 files, under a gigabyte, covering most endgames that occur. Fetched first.
-  6-wdl                     365 files of win, draw or loss, which is what a search probes.
-  6-dtz                     365 files of distance to zeroing, needed at the root to convert a win
-                            without running into the fifty move rule.
-
-The -nr (no fifty move rule) sets are skipped, and the 18 TB seven piece set is out of scope. The
-download is verified by probing positions with known results, since a truncated table can still have a
-plausible size.
-
-  python chess/syzygy.py            fetch everything missing, then verify
-  python chess/syzygy.py verify     just check what is already on disk
-  env: DIR (default paths.under("syzygy"))  MAX_MBPS=0  WORKERS=6  MIN_FREE_GB=200
-       SETS=3-4-5-wdl,3-4-5-dtz,6-wdl,6-dtz
-"""
 import os, sys, re, time, shutil, threading, queue
 import requests
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -33,7 +14,6 @@ WORKERS = int(E("WORKERS", 6))
 
 
 def listing(name):
-    """Every table file in one directory of the mirror, smallest first."""
     url = f"{BASE}{name}/"
     try:
         html = requests.get(url, timeout=180).text
@@ -51,7 +31,6 @@ def free_gb(p):
 
 
 def verify(d):
-    """Ask the tables about positions whose result is not a matter of opinion."""
     import chess
     import chess.syzygy
     cases = [
@@ -115,7 +94,6 @@ if __name__ == "__main__":
     t0 = time.time()
 
     def worker():
-        # global, not nonlocal, because this is defined at module level and the counters are module globals
         global got, bytes_in
         while True:
             try:

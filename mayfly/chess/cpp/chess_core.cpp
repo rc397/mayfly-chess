@@ -1,4 +1,4 @@
-// See chess_core.h. The generator below follows native/movegen.c function for function.
+// follows native/movegen.c function for function.
 // GPL-3.0-or-later, derived from python-chess 1.11 through movegen.c.
 #include "chess_core.h"
 
@@ -331,7 +331,6 @@ static int gives_check(const S* s, int code)
     return (a & co[us]) != 0;
 }
 
-// ------------------------------------------------------------------ tables (python-chess's definitions)
 static int sqdist(int a, int b)
 {
     int df = (a & 7) - (b & 7), dr = (a >> 3) - (b >> 3);
@@ -398,7 +397,6 @@ void init_tables()
     READY = true;
 }
 
-// ------------------------------------------------------------------ positions
 u64 clean_castling(const Pos& p)
 {
     u64 castling = p.castling & p.R;
@@ -416,7 +414,7 @@ Key make_key(const Pos& p)
     k.P = p.P; k.N = p.N; k.B = p.B; k.R = p.R; k.Q = p.Q; k.K = p.K; k.W = p.co[1]; k.Bk = p.co[0];
     k.turn = p.turn; k.castle = clean_castling(p); k.ep = -1;
     if (p.ep >= 0) {
-        // has_legal_en_passant: any legal move that captures en passant
+        // any legal move that captures en passant
         static thread_local S s;
         from_pos(p, k.castle, p.ep, &s);
         int check;

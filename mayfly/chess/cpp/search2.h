@@ -1,12 +1,3 @@
-// The C++ tree as a persistent search driven from Python.
-//
-// The tree lives across searches, as mcts.py's does. begin() re-roots it on the position the game is in (the
-// root, a child or a grandchild, MCTS._root_for), discount() is the ponder discount, and step() is one pass of
-// _run_search's plain loop (gather up to a batch, one forward pass, expand and back up, give back the held
-// collisions). The Python caller keeps the clock, the extensions and the stopping rules between steps and reads
-// the root's statistics. The network is a callback. Net::evaluate gets the encoded batch and fills the policy
-// logits cut to each row's legal moves, the value and the per-move q. The selection, backup, collisions, cache
-// and LCB pick matched the Python bit for bit on 820 of 820 test searches.
 #pragma once
 #include <chrono>
 #include <cstdint>
@@ -40,19 +31,15 @@ struct Settings {
     double lcb_alpha = 0.00184487, lcb_floor = 0.0928919;
     bool prior_fallback = true;
     size_t cache_size = 400000;
-    // MCTS's cache_evict key, off by default. The cache is kept in two generations of half of cache_size. The
-    // young one takes every new entry. When it is full it becomes the old one and the old one is dropped, and a
-    // hit in the old one moves back to the young one. Nothing is dropped before cache_size entries are in, so
-    // the search is the same as with it off until the cache would have filled. After that it keeps admitting
-    // new entries where the plain cache stops.
+    // two generations of half of cache_size. nothing is dropped before cache_size
+    // entries are in, so the search is the same until the cache would have filled
     bool cache_evict = false;
-    bool use_tb = false;            // ask Net::tb at a new child (MCTS._gather's _tb_value), up to tb_pieces
+    bool use_tb = false;            // ask the nets tb at a new child, up to tb_pieces
     int tb_pieces = 6;
-    int pipeline = 0;                // MCTS's pipeline key, 0 off, 1 two batches of `batch` in flight, 2 two of half
-    bool prof = false;               // time each part of a step into Tree::prof() (no effect on the search)
+    int pipeline = 0;                // 0 off, 1 two batches in flight, 2 two of half
+    bool prof = false;               // time each part of a step, no effect on the search
 };
 
-// One batch of unexpanded nodes, as MCTS._prepare builds it.
 struct Batch {
     int B = 0, wide = 0;
     std::vector<int64_t> ids, hm, ep, I;
@@ -60,7 +47,6 @@ struct Batch {
     std::vector<uint8_t> M;
     std::vector<int> widths;
 };
-// What the network hands back, logits cut to each row's legal moves (B*wide), val (B) and qv (B*wide).
 struct Out {
     std::vector<float> pol, val, qv;
 };
@@ -68,9 +54,8 @@ class Net {
 public:
     virtual ~Net() = default;
     virtual void evaluate(const Batch& in, Out& out) = 0;   // throws on failure
-    // The pipeline's two halves (Settings::pipeline). submit queues a batch and collect waits for the oldest one
-    // queued and fills `out`, with at most two queued. By default submit keeps a copy and collect evaluates it, so
-    // any Net runs the pipeline with the same numbers. A net on the card overrides both and runs while the tree works.
+    // by default submit keeps a copy and collect evaluates it, so any
+    // Net can run the pipeline. a net on the card overrides both
     virtual void submit(const Batch& in) { queued_.push_back(in); }
     virtual void collect(Out& out)
     {
@@ -79,10 +64,8 @@ public:
         queued_.pop_front();
         evaluate(b, out);
     }
-    // The network's own timers (Settings::prof), switched on once and read as (name, total) pairs. None by default.
     virtual void timers_on(bool on) { (void)on; }
     virtual std::vector<std::pair<std::string, double>> timers() { return {}; }
-    // MCTS._tb_value for the position in `fen`. True with its value from the side to move, false for none.
     virtual bool tb(const std::string& fen, double& value) { (void)fen; (void)value; return false; }
 
 protected:
@@ -121,14 +104,13 @@ struct Stats {
     long long repetitions = 0, lcb_overrode = 0, discounted = 0, reused = 0, tablebase = 0;
 };
 
-// Settings::prof, seconds summed over steps since reset(), by part of a step
 struct Prof {
-    double descend = 0, leaf = 0;      // the walks (selection with virtual visits), the new leaves (movegen, cache)
-    double encode = 0;                 // MCTS._prepare, the batch's arrays
-    double net = 0;                    // the network in the plain loop, the whole synchronous evaluate
-    double submit = 0, collect = 0;    // the network in the pipeline, queueing a batch and waiting for one
+    double descend = 0, leaf = 0;      // the walks, the new leaves (movegen, cache)
+    double encode = 0;
+    double net = 0;                    // plain loop, the whole synchronous evaluate
+    double submit = 0, collect = 0;    // pipeline, queueing a batch and waiting for one
     double expand = 0;                 // expansion, backup, cache inserts, collisions given back
-    double step = 0;                   // the whole of step()
+    double step = 0;
     long long steps = 0;
 };
 
@@ -136,27 +118,21 @@ class Tree {
 public:
     Tree(Net* net, const Settings& s);
     ~Tree();
-    void reset();                                      // a new game, with no tree, no cache and counters zeroed
-    // Re-root on `root` (the game's position, with `history` its earlier positions, oldest first). With `reuse`, the
-    // subtree from the last search is kept when the position is the old root, a child or a grandchild.
-    // Returns the visits carried (the found root's sum_n, before any discount), 0 for a fresh root.
+    void reset();                                      // a new game
+    // returns the visits carried over, 0 for a fresh root
     double begin(const Pos& root, const std::vector<Pos>& history, bool reuse);
-    void discount(double d, bool q0);                  // the ponder discount (_run_search, before the loop)
+    void discount(double d, bool q0);
     bool needs_eval() const;                           // the root is unexpanded and not terminal
     void expand_root();                                // its one forward pass
-    // One pass of the plain loop. Returns 0 after a batch, 1 when nothing was gathered (go on), 2 when the
-    // tree is saturated (stop). deadline is in time.time() seconds, or < 0 for none.
+    // 0 after a batch, 1 when nothing was gathered (go on), 2 when the tree is saturated (stop)
     int step(double target, double deadline);
-    // With the pipeline on (Settings::pipeline), finish() reads back and backs up the batch still on the card, as
-    // MCTS._pipe_finish does when a search ends, and held() is its held collisions, which are not visits (MCTS._held).
-    // Both do nothing with the pipeline off. begin(), expand_root() and reset() finish first.
     void finish();
     double held() const;
     bool in_flight() const { return fly_.live; }
     const Prof& prof() const { return pf_; }
-    int choose();                                      // MCTS._choose (LCB), an index into root moves, or -1 for none
-    std::vector<int> pv(int first, int depth) const;   // MCTS._pv, as move codes
-    long long tree_nodes() const;                      // MCTS.tree_nodes(root)
+    int choose();                                      // index into root moves, or -1
+    std::vector<int> pv(int first, int depth) const;
+    long long tree_nodes() const;
     Node* root() const { return root_; }
     const Stats& stats() const { return st_; }
     size_t pool_size() const { return pool_.size(); }
@@ -203,8 +179,8 @@ private:
     bool repeats(const Key& k, const Path& path) const;
     int lcb_pick(Node* root);
     void keep_only(Node* r);                           // drop every node not reachable from r
-    bool tb_value(const Node* n, double& v);          // the tablebase probe, remembered by (key, clock)
-    void store(const CacheKey& k, CacheEntry&& e);    // a new cache entry, under cache_size or cache_evict
+    bool tb_value(const Node* n, double& v);
+    void store(const CacheKey& k, CacheEntry&& e);
 
     Net* net_;
     Settings s_;
@@ -213,13 +189,13 @@ private:
     std::vector<std::unique_ptr<Node>> pool_;
     std::unordered_set<Key, KeyHash> history_;
     std::unordered_map<CacheKey, CacheEntry, CacheKeyHash> cache_;
-    std::unordered_map<CacheKey, CacheEntry, CacheKeyHash> old_;   // cache_evict's old generation
-    bool dropped_ = false;                                         // cache_evict has dropped a generation
+    std::unordered_map<CacheKey, CacheEntry, CacheKeyHash> old_;
+    bool dropped_ = false;
     std::unordered_map<CacheKey, double, CacheKeyHash> tb_;  // NaN when not in the tables
     std::vector<std::pair<Path, Node*>>* collided_ = nullptr;
     Flight fly_;
     Prof pf_;
-    std::chrono::steady_clock::time_point pt_;   // Settings::prof's running clock
+    std::chrono::steady_clock::time_point pt_;
 };
 
 double t_quantile(double alpha, double df);

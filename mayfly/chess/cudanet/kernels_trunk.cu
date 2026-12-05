@@ -1,19 +1,4 @@
-// The trunk kernels of MayFly's CUDA backend, CUDA C for NVRTC.
-// Compiled at runtime to a cubin (for example sm_86 or sm_120). No host code, no header beyond cuda_fp16.h.
-// The contract is cudanet_spec.h and the launch configs are in kernels_trunk_launch.h (keep the two in step).
-//
-// Kernels:
-//   embed              grid (65, B), block 256      the 65 input tokens of each position into x (f32)
-//   layernorm_f32_f16  grid (rows), block 256       x f32 -> h f16, one block per row
-//   add_layernorm_f32_f16 grid (rows), block 256    x += r (a half product), then the same norm
-//   add_f16_f32        grid stride, block 256       x += r
-//   attention_f16      grid (16, B, nz), block 128  one block per (head, position, query slice)
-//   attention_mma      grid (16, B), block 160      the same on tensor cores, one block per (head, position)
-//   gelu_f16           grid stride, block 256       exact erf GELU in place
-// All shared memory is static, and no kernel needs dynamic shared memory.
-// Every block size must be a multiple of 32 (full warp shuffles).
-// Assumes: every pointer comes from cudaMalloc or the 256 aligned weight file (16 byte vector loads),
-// cuda_fp16.h is found by NVRTC (the loader passes the CUDA include dir), no fast math needed.
+// launch configs are in kernels_trunk_launch.h, keep the two in step
 
 #include <cuda_fp16.h>
 
@@ -24,8 +9,6 @@
 #define TK_QKV 3072    // qkv row length (q, k, v)
 #define TK_PIECES 13
 #define TK_HM 102
-
-// ------------------------------------------------------------------------------------------------ helpers
 
 __device__ __forceinline__ float tk_warp_sum(float v)
 {
@@ -41,9 +24,7 @@ __device__ __forceinline__ float tk_warp_max(float v)
     return v;
 }
 
-// Sum over the block. red holds 33 floats. Every thread of the block must call it.
-// Two barriers are enough to reuse red in the next call. The next call writes red[w] only
-// after warp 0 has read it (second barrier) and red[32] only after everyone read it (first barrier).
+// every thread of the block must call it. two barriers are enough to reuse red in the next call
 __device__ __forceinline__ float tk_block_sum(float v, float* red)
 {
     const int lane = threadIdx.x & 31;
@@ -66,11 +47,7 @@ __device__ __forceinline__ float4 tk_add4(float4 a, float4 b)
     return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
 }
 
-// ------------------------------------------------------------------------------------------------ embed
-// x f32 [B*65, 1024]. Row b*65 is CLS: cls + cast_w [1024, 4] * cast[b] + cast_b + hm_emb[hm[b]].
-// Row b*65+1+s: piece[ids[b*64+s]] + pos[s] (+ ep_mark when ep[b] > 0 and s == ep[b]-1).
-// Launch: grid (65, B), block 256 (each thread one float4 of the row, any multiple of 32 works).
-// Indices are clamped to their tables so a bad input cannot read out of bounds.
+// indices are clamped to their tables so a bad input cant read out of bounds
 extern "C" __global__ void embed(const long long* __restrict__ ids, const float* __restrict__ cast,
                                  const long long* __restrict__ hm, const long long* __restrict__ ep,
                                  const float* __restrict__ piece, const float* __restrict__ pos,
@@ -121,13 +98,10 @@ extern "C" __global__ void embed(const long long* __restrict__ ids, const float*
     }
 }
 
-// ------------------------------------------------------------------------------------------------ layer norm
-// y = (x - mean) * rsqrt(var + eps) * g + b, biased variance, all in fp32, rounded to half once.
-// Two passes over registers (mean, then sum of squared deviations), like torch's accuracy or better.
-// Launch: grid (rows), block 256. Needs d % 4 == 0 and d <= 4 * 4 * blockDim (4096 at 256 threads).
+// y = (x - mean) * rsqrt(var + eps) * g + b, biased variance, all fp32,
+// rounded to half once. needs d % 4 == 0 and d <= 4096 at 256 threads
 #define LN_MAXV 4
 
-// the norm of one row already in registers (this thread's float4s v, their sum s) into y's row
 __device__ __forceinline__ void tk_ln_row(const float4* v, float s, const float* __restrict__ g,
                                           const float* __restrict__ b, __half* __restrict__ y, int row, int d,
                                           float eps, float* red);
@@ -157,8 +131,7 @@ layernorm_f32_f16(const float* __restrict__ x, const float* __restrict__ g, cons
     tk_ln_row(v, s, g, b, y, row, d, eps, red);
 }
 
-// The same after adding a half product into the residual stream: x += r (written back), then the norm of x.
-// The fp16-accumulated out and ff2 products (MAYFLY_CUDANET_ACC16=2) land in r instead of adding into x.
+// x += r written back, then the norm of x
 extern "C" __global__ void __launch_bounds__(256)
 add_layernorm_f32_f16(float* __restrict__ x, const __half* __restrict__ r, const float* __restrict__ g,
                       const float* __restrict__ b, __half* __restrict__ y, int rows, int d, float eps)
@@ -190,7 +163,7 @@ add_layernorm_f32_f16(float* __restrict__ x, const __half* __restrict__ r, const
     tk_ln_row(v, s, g, b, y, row, d, eps, red);
 }
 
-// x += r over n floats (n % 4 == 0), grid stride: the last layer's ff2 product before the CLS norm
+// x += r over n floats, n % 4 == 0
 extern "C" __global__ void __launch_bounds__(256)
 add_f16_f32(float* __restrict__ x, const __half* __restrict__ r, int n)
 {
@@ -247,20 +220,8 @@ __device__ __forceinline__ void tk_ln_row(const float4* v, float s, const float*
     }
 }
 
-// ------------------------------------------------------------------------------------------------ attention
-// qkv f16 [B*65, 3072]: q cols 0..1023, k 1024..2047, v 2048..3071, head j owns cols j*64..j*64+63
-// of each. att f16 [B*65, 1024], heads concatenated. 16 heads, 65 tokens, no mask.
-// Scores, softmax and the weighted sum of V are fp32, and the output is rounded to half once.
-//
-// Launch: grid (16 heads, B, nz), block 128 (4 warps), no dynamic shared memory.
-//   blockIdx.z splits the 65 query rows into nz slices of ceil(65/nz) rows, so a small batch still
-//   fills the GPU (B = 1 gives 16 * nz blocks). Each slice reloads K and V of its head from L2.
-//   Any nz >= 1 is correct, since the kernel reads gridDim.z.
-// Per block: K and V of one head in shared memory (65 x 64 halves each). K rows are padded to 66
-// halves (33 words) so that 32 lanes reading 32 different key rows hit 32 different banks.
-// Per query row (one warp), lane l scores keys l and l+32 against q (q in shared, broadcast reads),
-// and key 64 is a warp reduction. Softmax with warp shuffles. Then lane l owns output dims 2l, 2l+1 and
-// sums p_j * V[j] over the 65 keys (V reads are 32 consecutive words, conflict free).
+// head j owns cols j*64..j*64+63 of q, k and v. scores, softmax and the
+// weighted sum of V are fp32, the output is rounded to half once
 #define ATT_WARPS 4
 #define ATT_KSTR 33   // K row stride in half2 words
 extern "C" __global__ void __launch_bounds__(128)
@@ -276,7 +237,7 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     if (h >= TK_HEADS || b >= B) return;   // uniform over the block
     const __half* base = qkv + (size_t)b * TK_TOK * TK_QKV + h * TK_DH;
 
-    // K and V of this head: 65 rows x 8 chunks of 16 bytes each, coalesced 128 byte rows
+    // K and V of this head, 65 rows x 8 chunks of 16 bytes
     for (int i = threadIdx.x; i < TK_TOK * 8; i += blockDim.x) {
         const int t = i >> 3, c = i & 7;
         const __half* row = base + (size_t)t * TK_QKV + c * 8;
@@ -298,8 +259,8 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
 
     float* q = qs[w];
     float* p = ps[w];
-    const __half2* k0 = ks + lane * ATT_KSTR;            // key lane
-    const __half2* k1 = ks + (lane + 32) * ATT_KSTR;     // key lane + 32
+    const __half2* k0 = ks + lane * ATT_KSTR;
+    const __half2* k1 = ks + (lane + 32) * ATT_KSTR;
     const float2 k64 = __half22float2(ks[64 * ATT_KSTR + lane]);   // key 64, dims 2l and 2l+1
     const __half2* vcol = vs + lane;                     // V dims 2l, 2l+1
 
@@ -309,7 +270,6 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
         reinterpret_cast<float2*>(q)[lane] = qf;
         __syncwarp();
 
-        // scores for keys lane and lane+32
         float a0 = 0.0f, a1 = 0.0f;
         #pragma unroll 8
         for (int d2 = 0; d2 < 32; ++d2) {
@@ -319,7 +279,7 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
             a0 = fmaf(qq.x, x0.x, a0); a0 = fmaf(qq.y, x0.y, a0);
             a1 = fmaf(qq.x, x1.x, a1); a1 = fmaf(qq.y, x1.y, a1);
         }
-        // key 64: each lane its two dims, then a warp sum (every lane gets it)
+        // key 64, each lane its two dims then a warp sum
         const float a2 = tk_warp_sum(fmaf(qf.x, k64.x, qf.y * k64.y));
 
         const float s0 = a0 * scale, s1 = a1 * scale, s2 = a2 * scale;
@@ -334,7 +294,7 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
         float ox = 0.0f, oy = 0.0f;
         #pragma unroll 5
         for (int j = 0; j < TK_TOK; ++j) {
-            const float pj = p[j];   // broadcast
+            const float pj = p[j];
             const float2 vv = __half22float2(vcol[j * 32]);
             ox = fmaf(pj, vv.x, ox);
             oy = fmaf(pj, vv.y, oy);
@@ -345,23 +305,8 @@ attention_f16(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     }
 }
 
-// ------------------------------------------------------------------------------------------------ attention on tensor cores
-// The same attention as attention_f16 with both products on tensor cores (mma.sync m16n8k16, fp16 inputs, fp32
-// accumulation), the scores, softmax and probabilities never leaving registers. The scores and softmax are fp32 as
-// before. The one new rounding is each probability to half for the second product (about 5e-4 relative, the size
-// of the output's own rounding to half).
-//
-// Launch: grid (16 heads, B), block 160 (5 warps), no dynamic shared memory.
-// Rows and keys are padded from 65 to 80 (five 16 row tiles, ten 8 key tiles). Warp w owns query rows 16w..16w+15.
-// Its Q fragments come straight from global memory (rows past 64 are zero), K comes from shared memory row major,
-// V from shared memory transposed (dims x keys) so both B fragments are single 32 bit loads. Keys past 64 are
-// zero in shared memory and masked to -inf before the softmax. Rows past 64 are computed and never stored.
-// Fragment layouts (PTX ISA, mma.m16n8k16 .f16): g = lane / 4, c = lane % 4.
-//   A 16x16: a0 (g, 2c..2c+1), a1 (g+8, 2c..), a2 (g, 2c+8..), a3 (g+8, 2c+8..)
-//   B 16x8:  b0 (k 2c..2c+1, n g), b1 (k 2c+8..2c+9, n g)
-//   C 16x8:  c0 c1 (g, 2c..2c+1), c2 c3 (g+8, 2c..2c+1)
-// A C fragment pair of key tiles 2j, 2j+1 is exactly the A fragment of key step j, so P goes from the scores to the
-// second product without a shuffle. Shared row strides 72 and 88 halves keep the 32 lanes on 32 different banks.
+// same attention with both products on tensor cores. the one new rounding
+// is each probability to half for the second product, about 5e-4 relative
 #define AM_ROWS 80
 #define AM_KSTR 72    // K row stride in halves (64 dims + 8)
 #define AM_VSTR 88    // V transposed row stride in halves (80 keys + 8)
@@ -393,7 +338,6 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     if (h >= TK_HEADS || b >= B) return;   // uniform over the block
     const __half* base = qkv + (size_t)b * TK_TOK * TK_QKV + h * TK_DH;
 
-    // K rows: 65 rows x 8 chunks of 16 bytes, coalesced
     for (int i = threadIdx.x; i < TK_TOK * 8; i += blockDim.x) {
         const int t = i >> 3, c = i & 7;
         *reinterpret_cast<uint4*>(ks + t * AM_KSTR + c * 8) =
@@ -407,7 +351,7 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
         #pragma unroll
         for (int e = 0; e < 8; ++e) vt[(c * 8 + e) * AM_VSTR + t] = v8[e];
     }
-    // the padding: K rows 65..79 and V columns 65..79 are zero
+    // padding, K rows 65..79 and V columns 65..79 are zero
     const __half zero = __float2half(0.0f);
     for (int i = threadIdx.x; i < (AM_ROWS - TK_TOK) * TK_DH; i += blockDim.x) {
         const int t = TK_TOK + i / TK_DH, d = i % TK_DH;
@@ -421,7 +365,6 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     const int g = lane >> 2, c = lane & 3;
     const int r0 = w * 16 + g, r1 = r0 + 8;   // this thread's two query rows
 
-    // Q fragments for the four 16 dim steps
     unsigned qa[4][4];
     {
         const unsigned* q0 = reinterpret_cast<const unsigned*>(base + (size_t)(r0 < TK_TOK ? r0 : 0) * TK_QKV);
@@ -435,7 +378,7 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
         }
     }
 
-    // scores: ten key tiles of 8
+    // ten key tiles of 8
     float sc[10][4];
     #pragma unroll
     for (int n = 0; n < 10; ++n) {
@@ -446,7 +389,6 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
             am_mma(sc[n], qa[s][0], qa[s][1], qa[s][2], qa[s][3], kr[s * 8 + c], kr[s * 8 + 4 + c]);
     }
 
-    // softmax of rows r0 (elements 0, 1) and r1 (2, 3) in fp32, with a row's 80 keys on the 4 lanes of a quad
     float m0 = AM_NEG_INF, m1 = AM_NEG_INF;
     #pragma unroll
     for (int n = 0; n < 10; ++n) {
@@ -478,7 +420,7 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     s1 += __shfl_xor_sync(0xffffffffu, s1, 1);
     s1 += __shfl_xor_sync(0xffffffffu, s1, 2);
 
-    // out = P V: five 16 key steps, eight 8 dim tiles
+    // out = P V, five 16 key steps, eight 8 dim tiles
     float o[8][4];
     #pragma unroll
     for (int n = 0; n < 8; ++n) o[n][0] = o[n][1] = o[n][2] = o[n][3] = 0.0f;
@@ -508,10 +450,7 @@ attention_mma(const __half* __restrict__ qkv, __half* __restrict__ att, int B, f
     }
 }
 
-// ------------------------------------------------------------------------------------------------ GELU
-// Exact GELU in place, 0.5 * x * (1 + erf(x / sqrt(2))) in fp32, as torch's half kernel does.
-// Launch: block 256, any grid (grid stride loop). Paths: 8 halves per thread step when n % 8 == 0
-// and h is 16 byte aligned, half2 when n is even and h is 4 byte aligned, else one half at a time.
+// exact GELU, 0.5 * x * (1 + erf(x / sqrt(2))) in fp32, like torchs half kernel
 __device__ __forceinline__ float tk_gelu(float v)
 {
     return v * 0.5f * (1.0f + erff(v * 0.70710678118654752440f));

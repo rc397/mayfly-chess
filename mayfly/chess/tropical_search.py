@@ -1,18 +1,3 @@
-"""
-tropical_search is a small negamax search over the network's own shortlist of moves.
-
-The bare policy plays by reflex and can hang an attacked piece, which one ply of lookahead would see.
-Rather than brute force, the network proposes a short list and the search checks only that list. The
-search uses the same algebra as the network.
-
-    value(position) = max over moves of ( -value(child) )
-
-A maximum over moves of a sum along a line is the tropical semiring that every block of the network is
-built from.
-
-  from tropical_search import search
-  move, score, stats = search(model, board, depth=3, topk=4)
-"""
 import chess
 import torch
 
@@ -21,22 +6,14 @@ MATE = 1e6
 
 
 class Searcher:
-    """Negamax with alpha-beta over the network's own shortlist.
-
-    Nothing here is hand-written chess knowledge. The candidate list comes from the policy head,
-    the leaf score comes from the value head, and the search only decides which of the network's
-    own suggestions survives contact with a reply.
-    """
-
-    # Eight, not four. In the test position below the tropical model's four best moves all lose the
-    # knight and the saving moves rank fifth to eighth, so a top four shortlist blunders at any depth.
+    # eight, not four. in the test position the four best moves all
+    # lose the knight and the saving moves rank fifth to eighth
     def __init__(self, model, device=None, topk=8, mat_weight=0.35):
         self.model = model
         self.device = device or next(model.parameters()).device
         self.topk = topk
-        # The value head badly under-prices material swings (a lost knight moves it about six points
-        # instead of thirty), and search amplifies that. The material head is accurate (R squared
-        # 0.962), so the leaf reads both heads.
+        # the value head badly under-prices material swings and search
+        # amplifies that, so the leaf reads the material head too
         self.mat_weight = mat_weight
         self.pol_cache = {}
         self.val_cache = {}
@@ -59,7 +36,6 @@ class Searcher:
             moves = [(legal[int(i)], float(p[int(i)])) for i in order]
         else:
             moves = []
-        # both heads are already from the side to move, same as the board canonicalisation
         val = float(torch.sigmoid(out["value"])[0]) * 2.0 - 1.0
         if self.mat_weight:
             m = out["material"][0]                       # [mine, theirs], each divided by 39
@@ -73,8 +49,6 @@ class Searcher:
         return self._forward(board)[1]
 
     def candidates(self, board):
-        """The shortlist. Captures are added even when the policy does not rank them, since missing a
-        free piece is the failure this search is meant to fix."""
         moves = self._forward(board)[0]
         top = [m for m, _ in moves[:self.topk]]
         for m, _ in moves:
@@ -108,7 +82,6 @@ class Searcher:
 
 
 def search(model, board, depth=2, topk=8, device=None):
-    """Pick a move. Returns (move, score from the side to move, stats)."""
     s = Searcher(model, device, topk)
     best, best_score = None, -INF
     alpha = -INF
@@ -135,7 +108,7 @@ if __name__ == "__main__":
     model, name, _ = load("trop")
     print(f"{name} with tropical search\n")
 
-    # A known blunder position, built from the moves rather than a hand-typed FEN
+    # built from the moves, not a hand typed FEN
     b = chess.Board()
     for s in "e4 c5 Nf3 Nc6 d4 d6 d5".split():
         b.push(b.parse_san(s))

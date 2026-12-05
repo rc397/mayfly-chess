@@ -1,20 +1,3 @@
-r"""Measure the model's rook-pawn habit, and whether it is specific to Black.
-
-How often the model pushes rook pawns is compared with two references on the same positions.
-
-  Stockfish  what a strong engine would play there
-  the games  the move a titled player actually played from that exact position
-
-Positions come from real master games (TWIC), not from the model's own self-play.
-
-It first checks a simpler explanation. The board is mirrored to the side to move's frame before the
-network sees it, and so is the move index. If the two used different conventions (ranks only against
-ranks and files), the a-file and h-file would swap for Black only, which would look like the same
-habit.
-
-  python chess/quirk.py [N]
-  env: VERSION=mayfly_v1.pt  SF_MS=100  VISITS=0  PGN=<data>/twic
-"""
 import os, sys, glob, random, collections
 import chess, chess.pgn, chess.engine
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -27,7 +10,6 @@ PGN_DIR = E("PGN", paths.under("twic"))
 
 
 def sample_positions(n, seed=0):
-    """Real positions from real games, one per game, past the opening book."""
     rng = random.Random(seed)
     files = sorted(glob.glob(os.path.join(PGN_DIR, "*.pgn")))
     rng.shuffle(files)
@@ -68,7 +50,6 @@ def is_pawn(board, mv):
 
 
 def edge_file(board, mv):
-    """a-file or h-file, any piece, to separate liking the edge from liking rook pawns."""
     return chess.square_file(mv.to_square) in (0, 7)
 
 
@@ -85,9 +66,8 @@ if __name__ == "__main__":
     from moves import move_to_idx
 
     print("=== first, do the board flip and the move flip agree? ===")
-    # If they disagreed by mirroring files as well as ranks, a-file and h-file would swap for
-    # Black. Play the same position from both sides and check the model's ranking of a move is
-    # the same move, not its file-mirror.
+    # play the same position from both sides and check the
+    # models ranking is the same move, not its file mirror
     from chess_net import board_to_ids
     b = chess.Board("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
     ids_w, _, flip_w = board_to_ids(b)
@@ -115,8 +95,7 @@ if __name__ == "__main__":
     eng = chess.engine.SimpleEngine.popen_uci(sf_path)
     eng.configure({"Threads": 2, "Hash": 256})
 
-    # VISITS=0 measures the bare policy head, which gives the tree its priors. VISITS>0 measures the
-    # engine with search, which may overrule a bad prior.
+    # VISITS=0 measures the bare policy head, above 0 the engine with search
     VISITS = int(E("VISITS", 0))
     tree = None
     if VISITS:

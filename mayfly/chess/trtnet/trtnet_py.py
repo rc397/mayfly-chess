@@ -1,15 +1,3 @@
-"""A TensorRT engine of the search's forward pass (build_engine.py) behind cudanet_py.CudaNet's interface, so
-test_cudanet's numerics and timings run on it unchanged.
-
-    net = TrtNet("mayfly_v5_typed.engine")
-    pol, val, qv = net.evaluate(ids, cast, hm, ep, I, M)
-
-Runs in the TensorRT venv (setup_venv.bat). Memory, copies and CUDA graphs go through cudart64_12.dll by ctypes
-(MAYFLY_CUDA_BIN, else the bin folder of CUDA_PATH, else the DLL search path), so no torch with CUDA is needed. As
-in cudanet, one pinned upload of the inputs, the pass, one pinned download, synchronous. I and M are padded to the
-engine's widest row (256), so the whole pass, _collect's arithmetic included, is one CUDA graph a batch size.
-graph=False runs enqueueV3 directly (and with pad=False at each call's own width).
-"""
 import ctypes
 import os
 import threading
@@ -56,20 +44,18 @@ def _align(n):
 
 
 def mem_info():
-    """(free, total) bytes on the current device."""
     f, t = ctypes.c_size_t(), ctypes.c_size_t()
     _ck(_cudart().cudaMemGetInfo(ctypes.byref(f), ctypes.byref(t)), "cudaMemGetInfo")
     return f.value, t.value
 
 
-# (name, numpy dtype, elements per row given W), inputs then outputs, in staging order
+# name, numpy dtype, elements per row given W. inputs then outputs, in staging order
 INPUTS = (("ids", np.int64, lambda w: 64), ("cast", np.float32, lambda w: 4), ("hm", np.int64, lambda w: 1),
           ("ep", np.int64, lambda w: 1), ("I", np.int64, lambda w: w), ("M", np.bool_, lambda w: w))
 OUTPUTS = (("pol", np.float32, lambda w: w), ("val", np.float32, lambda w: 1), ("qv", np.float32, lambda w: w))
 
 
 def layout(spec, B, W):
-    """{name: (byte offset, count)} back to back, each 256-aligned, and the total bytes."""
     out, off = {}, 0
     for name, dt, per in spec:
         n = B * per(W)
@@ -79,8 +65,6 @@ def layout(spec, B, W):
 
 
 class TrtNet:
-    """One engine on one card, one execution context and a CUDA graph per batch size. One call at a time."""
-
     def __init__(self, engine_path, device=0, graph=True, pad=True):
         self.path = os.path.abspath(engine_path)
         self.graph, self.pad = graph, pad
@@ -122,7 +106,6 @@ class TrtNet:
         return np.ctypeslib.as_array((ctypes.c_ubyte * (n * np.dtype(dt).itemsize)).from_address(base + off)).view(dt)
 
     def _bind(self, B, W):
-        """Shapes and device addresses for (B, W)."""
         lin, nin = layout(INPUTS, B, W)
         lout, nout = layout(OUTPUTS, B, W)
         if self._shapes != (B, W):
@@ -158,7 +141,6 @@ class TrtNet:
         return self._graphs[(B, W)]
 
     def evaluate(self, ids, cast, hm, ep, I, M):
-        """One batch. Returns (pol (B, wide), val (B,), qv (B, wide)) float32, as CudaNet.evaluate."""
         I = np.asarray(I)
         B, wide = I.shape
         if not 1 <= B <= self.bmax or not 1 <= wide <= self.wmax:

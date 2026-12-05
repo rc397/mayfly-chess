@@ -1,21 +1,5 @@
-"""Export a MayFly version to ONNX, quantise it to int8, and check the quantised model plays the same.
-
-The int8 model is small enough for a browser to download and run with no server. A model whose loss
-is unchanged but whose favourite move differs is a different player, so both files are run on the
-same real positions and compared with PyTorch on top-move agreement and value errors.
-
-    mayfly_v1.onnx        float32, about 573 MB, the reference
-    mayfly_v1.int8.onnx   quantised, about a quarter of that
-
-The graph takes the network's four inputs (ids, castling, halfmove clock, en passant square) and
-returns policy, value, action values and the auxiliary heads, with a dynamic batch axis.
-
-    python chess/export_onnx.py [mayfly_v1.pt]
-    env OUT (output folder), CHECK=2000 (positions to compare on),
-        EXTRA_SITE (an extra site-packages folder to search first, for example one holding onnx)
-"""
 import os, sys, time, glob
-# onnx's nested test data can exceed Windows path limits in some site-packages folders, so it may live elsewhere
+# onnxs nested test data can go past windows path limits in some site-packages folders
 if os.environ.get("EXTRA_SITE"):
     sys.path.insert(0, os.environ["EXTRA_SITE"])
 import numpy as np
@@ -33,8 +17,6 @@ SHARD_DIR = paths.under("shards")
 
 
 class Wrapped(nn.Module):
-    """Return the outputs as a tuple in a fixed order, since ONNX wants tensors, not a dictionary."""
-
     KEYS = ("policy", "value", "qvalue", "material", "king", "pawns", "mob", "bishop")
 
     def __init__(self, net):
@@ -57,7 +39,6 @@ def load(path, device="cpu"):
 
 
 def sample_inputs(n, device="cpu"):
-    """Real positions from the corpus, because quantisation error depends on the inputs."""
     from pack_av import open_shard, unpack_ids
     paths = sorted(glob.glob(os.path.join(E("SHARDS", SHARD_DIR), "av_*.bin")))
 

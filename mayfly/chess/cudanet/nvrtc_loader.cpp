@@ -1,4 +1,3 @@
-// See nvrtc_loader.h.
 #include "nvrtc_loader.h"
 
 #ifndef NOMINMAX
@@ -24,8 +23,7 @@ namespace cudanet {
 
 namespace {
 
-// ---------------------------------------------------------------------------------------------------- SHA-1
-// FIPS 180-4, only the cache key needs it
+// sha-1, only the cache key needs it
 struct Sha1 {
     uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
     unsigned char buf[64] = {};
@@ -92,7 +90,6 @@ struct Sha1 {
         bytes(static_cast<const unsigned char*>(data), len);
     }
 
-    // pads with 0x80, zeros to 56 mod 64, then the bit length big endian. Call once.
     std::string finish()
     {
         uint64_t bits = total * 8;
@@ -111,7 +108,6 @@ struct Sha1 {
     }
 };
 
-// ---------------------------------------------------------------------------------------------------- files
 std::wstring wenv(const wchar_t* name)
 {
     DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
@@ -132,7 +128,6 @@ std::string env(const char* name)
     return v;
 }
 
-// MAYFLY_CUDA_INCLUDE names the directory holding cuda_fp16.h, else the CUDA 12.8 install's include folder
 std::string include_dir()
 {
     std::string d = env("MAYFLY_CUDA_INCLUDE");
@@ -140,7 +135,6 @@ std::string include_dir()
     return d.empty() ? std::string("C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.8\\include") : d;
 }
 
-// %LOCALAPPDATA%\mayfly_cudanet, created if missing, empty when there is nowhere to cache
 fs::path cache_dir()
 {
     std::wstring base = wenv(L"LOCALAPPDATA");
@@ -161,7 +155,7 @@ std::string read_bytes(const fs::path& p)
     return ss.str();
 }
 
-// written beside the target then renamed over it, so a reader never sees half a file. Failures only lose the cache.
+// written beside the target then renamed over it, so a reader never sees half a file
 void write_bytes_atomic(const fs::path& p, const std::string& data)
 {
     fs::path tmp = p;
@@ -191,7 +185,6 @@ std::string narrow_path(const fs::path& p)
     }
 }
 
-// ---------------------------------------------------------------------------------------------------- NVRTC
 struct ProgramGuard {
     nvrtcProgram prog = nullptr;
     ~ProgramGuard()
@@ -237,7 +230,6 @@ std::string compile_cubin(const std::string& source, const std::string& name, co
 
 }  // namespace
 
-// ---------------------------------------------------------------------------------------------------- KernelModule
 KernelModule::KernelModule(const std::string& source, const std::string& name, int device) : device_(device)
 {
     Cuda& c = cuda();
@@ -329,7 +321,6 @@ CUfunction KernelModule::get(const char* kernel) const
     return f;
 }
 
-// ---------------------------------------------------------------------------------------------------- launches
 void launch_kernel(CUfunction f, const LaunchCfg& g, CUstream s, void** args)
 {
     check_cu(cuda().cuLaunchKernel(f, g.gx, g.gy, g.gz, g.bx, g.by, g.bz, g.shmem, s, args, nullptr),
@@ -342,7 +333,6 @@ void set_max_dynamic_shmem(CUfunction f, int bytes)
              "cuFuncSetAttribute(max dynamic shared memory)");
 }
 
-// ---------------------------------------------------------------------------------------------------- helpers
 std::string read_text_file(const std::string& path)
 {
     std::ifstream f(path, std::ios::binary);

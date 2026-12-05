@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# build_linux.sh is build_rig.bat for Linux: mayfly_cppsearch with the network in C++,
-# pyext + search2 + chess_core + torchnet + net_backend2 (LibTorch, CUDA graphs: NET_GRAPH), for the Python that runs
-# this script and linked against that Python's torch. No CUDA net (MAYFLY_CUDANET): v6 seals cuda_net false.
-# -O2 -ffp-contract=off -fno-fast-math and no -march, as /O2 /fp:precise: no fused multiply-add, no fast math.
-# The module loads only beside the torch it was built against, after `import torch` (mcts_cpp imports torch first).
-# Needs g++, the Python headers and a CUDA build of torch from pip; no CUDA toolkit.
-#   PYTHON    the Python to build for (default python3)
-#   OUT       the build folder (default build, beside this script)
-#   DEST      where the module is copied for mcts_cpp to import (default .., chess/); empty to leave it in OUT
-#   JOBS      compiles at once (default 4)
-#   CUDA_INC  the CUDA runtime headers NET_GRAPH needs, CUDART the libcudart to link (a path). Default: the
-#             nvidia-cuda-runtime wheel torch came with (the CUDA torch was built with, the libcudart torch loads),
-#             with cuda_shim_gcc for the crt folder that only nvcc ships; without that wheel, CUDA_HOME's toolkit
-# Usage: PYTHON=~/venv/bin/python bash chess/cpp/build_linux.sh
+# build_rig.bat for linux. builds mayfly_cppsearch for the python that runs this, linked against its torch
+# needs g++, the python headers and a CUDA build of torch from pip, no CUDA toolkit
+# -ffp-contract=off -fno-fast-math and no -march, same as the MSVC build, so no fused multiply-add
+#   PYTHON    the python to build for, default python3
+#   OUT       build folder, default build
+#   DEST      where the module is copied for mcts_cpp to import, default .. (empty leaves it in OUT)
+#   JOBS      compiles at once, default 4
+#   CUDA_INC  CUDA runtime headers, CUDART the libcudart to link. default is the wheel torch came with
+# PYTHON=~/venv/bin/python bash chess/cpp/build_linux.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 PYTHON=${PYTHON:-python3}
@@ -22,7 +17,7 @@ JOBS=${JOBS:-4}
 CXX=${CXX:-g++}
 mkdir -p "$OUT"
 
-# every path from the Python and its torch: torch.utils.cpp_extension knows LibTorch's own
+# paths come from the python and its torch
 VARS=$(CUDA_INC="${CUDA_INC:-}" CUDART="${CUDART:-}" "$PYTHON" - <<'EOF'
 import os, shlex, sysconfig
 import torch
@@ -62,7 +57,7 @@ for d in $TORCH_INC; do TI+=(-I"$d"); done
 TI+=(-I"$CUDA_INC")
 [ "$SHIM" = 1 ] && TI+=(-I"$(pwd)/cuda_shim_gcc")
 
-# C++17 and the torch's string ABI everywhere (pyext hands torchnet a std::string)
+# torchs string ABI everywhere, pyext hands torchnet a string
 COMMON=(-std=c++17 -O2 -ffp-contract=off -fno-fast-math -fPIC -D_GLIBCXX_USE_CXX11_ABI="$ABI")
 CF=("${COMMON[@]}" -Wall -DMAYFLY_TORCH -I"$PY_INC")
 TF=("${COMMON[@]}" -w -DNET_GRAPH "${TI[@]}")
@@ -87,7 +82,7 @@ cc "${CF[@]}" -c pyext.cpp -o "$OUT/pyext.o"
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
 (( fail == 0 )) || { echo "a compile failed" >&2; exit 1; }
 
-# torch_cuda kept even if unreferenced (build_rig.bat's /INCLUDE does the same); Python's own symbols resolve at load
+# torch_cuda kept even if unreferenced, same as /INCLUDE in build_rig.bat
 SO="$(cd "$OUT" && pwd)/mayfly_cppsearch$EXT"
 "$CXX" -shared -o "$SO" "$OUT/pyext.o" "$OUT/search2.o" "$OUT/chess_core.o" "$OUT/torchnet.o" "$OUT/net_backend2.o" \
     -L"$TORCH_LIB" -Wl,--no-as-needed -ltorch -ltorch_cpu -ltorch_cuda -lc10 -lc10_cuda -Wl,--as-needed \

@@ -1,10 +1,3 @@
-"""The 1,858 moves of Leela Chess Zero's policy head, in Leela's order, so Leela's training data can be mapped onto
-MayFly's moves.
-
-For each square from a1, b1 and so on to h8, every queen-line and knight move from it, targets in the same square
-order. Then the promotions from the seventh rank to queen, rook and bishop. In the first part a plain move onto the
-last rank stands for a knight promotion, as in Leela.
-"""
 FILES = "abcdefgh"
 
 

@@ -1,17 +1,3 @@
-"""cudanet.dll from Python through ctypes, per cudanet_capi.h.
-
-    net = CudaNet("mayfly_v6.cnw")
-    pol, val, qv = net.evaluate(ids, cast, hm, ep, I, M)
-
-The inputs are what MCTS._prepare builds (export_ts.encode), ids (B, 64) int64, cast (B, 4) float32, hm (B,) int64,
-ep (B,) int64, I (B, wide) int64 and M (B, wide) uint8 (bool is taken too). The outputs are what _collect hands on
-(cpp/netbackend.h), pol (B, wide) the raw policy logits at each row's legal moves (0 on padding), val (B,) and
-qv (B, wide), all float32. B is 1 to net.max_batch (48, or env MAYFLY_CUDANET_MAX_BATCH when the net was made), one
-batch a call, synchronous.
-
-The DLL is MAYFLY_CUDANET_DLL, else chess/cudanet/build/cudanet.dll. MAYFLY_CUDA_BIN, else the bin folder of
-CUDA_PATH, goes on the DLL search path first, for the CUDA libraries the DLL loads at runtime.
-"""
 import ctypes
 import os
 import threading
@@ -20,11 +6,11 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT_BIN = os.path.join(os.environ["CUDA_PATH"], "bin") if os.environ.get("CUDA_PATH") else ""
-MAX_BATCH = 48          # cudanet_spec.h kMaxBatch (the default, builds with cudanet_max_batch report their own)
+MAX_BATCH = 48          # kMaxBatch in cudanet_spec.h
 ERR_LEN = 2048
 
 _dll_dirs = []          # add_dll_directory handles, kept alive for the process
-_libs = {}              # path -> loaded CDLL, one load per path
+_libs = {}              # one load per path
 
 
 def dll_path(dll=None):
@@ -74,7 +60,6 @@ def _load(path):
 
 
 def _arr(a, dtype, shape, name):
-    """A C-contiguous array of exactly this dtype and shape (copied only when it has to be)."""
     a = np.asarray(a)
     if dtype is np.uint8 and a.dtype == np.bool_:
         a = a.view(np.uint8)
@@ -85,8 +70,6 @@ def _arr(a, dtype, shape, name):
 
 
 class CudaNet:
-    """One cudanet handle, with the weights on one card and a CUDA graph per batch size. One call at a time."""
-
     def __init__(self, weights_path, device=0, dll=None):
         self.path = os.path.abspath(weights_path)
         self.device = int(device)
@@ -103,7 +86,6 @@ class CudaNet:
             self.max_batch = int(self._lib.cudanet_max_batch(self._h))
 
     def evaluate(self, ids, cast, hm, ep, I, M):
-        """One batch. Returns (pol (B, wide), val (B,), qv (B, wide)) float32."""
         if self._h is None:
             raise RuntimeError("CudaNet is closed")
         I = np.asarray(I)
@@ -133,7 +115,6 @@ class CudaNet:
         return pol, val, qv
 
     def fingerprint(self):
-        """The weight file's fingerprint, as mcts_cpp.fingerprint computes it for the checkpoint."""
         if self._h is None:
             raise RuntimeError("CudaNet is closed")
         buf = ctypes.create_string_buffer(256)
@@ -143,8 +124,6 @@ class CudaNet:
         return buf.value.decode("utf-8", "replace")
 
     def profile(self, B, reps=20):
-        """Milliseconds a pass by step at batch B (an empty board, eager, an event after each step), the mean of
-        reps passes, and last graph_pass, the whole pass as the search runs it. A dict in pass order."""
         if self._h is None:
             raise RuntimeError("CudaNet is closed")
         if not hasattr(self._lib, "cudanet_profile"):

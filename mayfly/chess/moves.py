@@ -1,18 +1,5 @@
-r"""The move space, in one place and without torch.
-
-The index a move gets is shared by the network, every converter and every audit. chess_net
-re-exports it, so converters can number moves without importing torch.
-
-    from*64 + to                for 4,096 ordinary moves and queen promotions
-    4,096 to 4,161              for the 66 underpromotions
-
-A from-square and a to-square cannot say which piece a pawn became, so underpromotions get their own
-indices. Promotions run from the seventh rank to the eighth in the canonical frame, straight ahead or
-one file either way, which is 22 pairs, times three pieces beyond the queen, so 66 indices follow
-4,095. No older index moves, so shards written under the old numbering stay valid.
-
-One ambiguity is left on purpose. A rook moving a7 to a8 shares an index with a pawn promoting to a
-queen there. They can never both be legal, so the legal mask separates them.
+"""from*64 + to for ordinary moves and queen promotions,
+then 4,096 to 4,161 for the 66 underpromotions
 """
 import chess
 
@@ -67,8 +54,8 @@ if __name__ == "__main__":
     assert N_MOVES == 4096 + 66, N_MOVES
     assert len(PROMO_IDX) == len(IDX_PROMO) == 66
 
-    # Every promotion available on one square must land on its own index and come back unchanged,
-    # from both sides of the board.
+    # every promotion on one square must land on its own
+    # index and come back unchanged, from both sides
     for fen, flip in (("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", False),
                       ("4k3/8/8/8/8/8/p7/4K3 b - - 0 1", True)):
         b = chess.Board(fen)
@@ -83,7 +70,6 @@ if __name__ == "__main__":
         print(f"  {'black' if flip else 'white'}: {len(seen)} distinct promotion indices, "
               f"all round tripping")
 
-    # Report how Leela's move list maps onto these indices, and any index several moves share.
     try:
         from lc0_moves import policy_index
     except ImportError:

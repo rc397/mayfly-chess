@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
-# MayFly as a UCI engine on Linux, for a GUI, cutechess-cli or a rating list's harness: point it at
-# this file. The Linux twin of mayfly_uci.bat. It runs from anywhere (through a symlink too), finds
-# the folder it sits in, and starts uci.py with defaults relative to that folder's bundle (see
-# make_release.py). Anything already set in the environment wins.
-# Nothing here may print to stdout: on this channel stdout is the protocol.
+# linux twin of mayfly_uci.bat. finds the folder it sits in and starts uci.py with the bundles defaults
+# anything already set in the environment wins
+# nothing here may print to stdout, stdout is the protocol
 #
-#   VERSION         which network plays, a file in VERSION_DIR; unset, uci.py plays the newest there
-#   VERSION_DIR     the versions folder (versions.json and the .pt), default <bundle>/versions
-#   SYZYGY_DIR      syzygy tables, folders split by ':', default <bundle>/syzygy if it exists
-#   PYTHON          the interpreter, default <bundle>/venv/bin/python if it exists, else python3
-#   NET_OVERHEAD    seconds a move costs beyond the search, default 0.02, the release tests' value
-#                   for a local GUI (set it empty for the Lichess pricing); UCI option Move Overhead
-#   PONDER_MEM_GB   the search tree's memory ceiling in GB, default a third of the RAM, 1 to 12
-#   AUTOCAST_GRAPH  1 (default) keeps a CUDA graph per batch size on the card: faster, more memory
-#   VISITS          visits a move when the GUI gives no clock, time or node limit (default 400)
-#   LOG             a file that gets every UCI line in and out, default none
+#   VERSION         which network plays, a file in VERSION_DIR. unset means the newest there
+#   VERSION_DIR     the versions folder, default <bundle>/versions
+#   SYZYGY_DIR      syzygy tables, default <bundle>/syzygy if it exists
+#   PYTHON          default <bundle>/venv/bin/python if it exists, else python3
+#   NET_OVERHEAD    seconds a move costs beyond the search, default 0.02 for a local GUI
+#   PONDER_MEM_GB   tree memory ceiling in GB, default a third of the RAM, 1 to 12
+#   AUTOCAST_GRAPH  1 (default) keeps a CUDA graph per batch size on the card, faster but more memory
+#   VISITS          visits a move when the GUI gives no clock, time or node limit, default 400
+#   LOG             a file that gets every UCI line in and out
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 BUNDLE="$(dirname "$HERE")"
 
-# the versions folder: the bundle's, else one beside this file
+# the bundles versions folder, else one beside this file
 if [ -z "${VERSION_DIR:-}" ]; then
     for d in "$BUNDLE/versions" "$HERE/versions"; do
         if [ -f "$d/versions.json" ]; then
@@ -29,12 +26,12 @@ if [ -z "${VERSION_DIR:-}" ]; then
     done
 fi
 
-# tables only if the bundle has them; without, the network plays the endings
+# tables only if the bundle has them
 if [ -z "${SYZYGY_DIR+x}" ] && [ -d "$BUNDLE/syzygy" ]; then
     export SYZYGY_DIR="$BUNDLE/syzygy"
 fi
 
-# the interpreter: a venv made inside the bundle, else the system's
+# a venv made inside the bundle, else the systems python
 if [ -z "${PYTHON:-}" ]; then
     if [ -x "$BUNDLE/venv/bin/python" ]; then
         PYTHON="$BUNDLE/venv/bin/python"

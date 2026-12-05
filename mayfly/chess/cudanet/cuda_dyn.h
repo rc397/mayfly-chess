@@ -1,20 +1,4 @@
-// Every CUDA entry point the backend uses, loaded at run time (no import libraries).
-// The driver API comes from nvcuda.dll (System32). The runtime, cuBLASLt and NVRTC come from the first directory that
-// holds them, out of MAYFLY_CUDA_BIN (one directory or a ';' list), the CUDA 12.8 install's bin folder
-// (C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin), TORCH_LIB, and the lib folder of a torch already
-// loaded in the process.
-//
-// Each member of Cuda is named exactly as the API function and typed from the official header, so a call reads
-// cudanet::cuda().cudaMemcpyAsync(...) or cudanet::cuda().cuLaunchKernel(...). The headers' versioning macros
-// (cudaGetDeviceProperties is cudaGetDeviceProperties_v2 in 12.x, cuda.h maps some names to _v2) expand the same way
-// in the declaration, in every use and in the symbol name handed to GetProcAddress.
-//
-// A full CUDA toolkit's include folder is enough for host code. Headers taken from pip wheels lack nvcc's
-// crt\ folder and CCCL's nv\target, which cuda_runtime_api.h and cublasLt.h (through cuda_fp16.h) include, so then
-// put chess\cudanet\cuda_shim (host-only stand-ins) before them. Never put the shim on an NVRTC include path.
-//
-// A function pointer carries no default arguments. cudaGraphInstantiate takes its flags argument (pass 0) and
-// cudaStreamCreateWithFlags, cudaEventCreate and the rest take every argument the header lists.
+// every CUDA entry point is loaded at run time, no import libraries
 #pragma once
 
 #include <cuda.h>
@@ -24,12 +8,10 @@
 
 #include <string>
 
-// The plain members. The type is the header's own declaration, and the argument is macro expanded before it is
-// pasted, so the member's name is the versioned name when the header maps one.
+// the argument is macro expanded before its pasted, so the
+// member gets the versioned name when the header maps one
 #define CUDANET_FN(name) decltype(&::name) name = nullptr;
-// The members cuda_runtime.h overloads in C++ (cudaMalloc, cudaMallocHost, cudaHostAlloc, cudaEventCreate,
-// cudaGraphInstantiate). The C entry point's type is spelled out so this works whether or not cuda_runtime.h is
-// included.
+// the ones cuda_runtime.h overloads in c++, so the C entry points type is spelled out
 #define CUDANET_FN_T(name, type) type name = nullptr;
 
 #define CUDANET_DRIVER_FNS(X) \
@@ -139,15 +121,13 @@ struct Cuda {
     CUDANET_CUBLASLT_FNS(CUDANET_FN)
     CUDANET_NVRTC_FNS(CUDANET_FN)
 
-    // where each library came from (for logs and error messages)
     std::string driver_path, runtime_path, cublaslt_path, nvrtc_path;
 };
 
-// Loads every library once, thread safe. A failed load throws std::runtime_error naming the missing DLL or symbol,
-// and the next call tries again.
+// loads once, thread safe. a failed load throws naming the
+// missing DLL or symbol and the next call tries again
 Cuda& cuda();
 
-// throws std::runtime_error("cudanet: <what>: <the API's error string>") when the call failed
 [[noreturn]] void fail_cu(CUresult r, const char* what);
 [[noreturn]] void fail_rt(cudaError_t r, const char* what);
 [[noreturn]] void fail_lt(cublasStatus_t r, const char* what);

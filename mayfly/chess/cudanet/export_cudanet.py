@@ -21,7 +21,7 @@ import numpy as np
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.environ.get("CHESS_DIR") or os.path.dirname(HERE))   # chess/, where chess_net.py is
+sys.path.insert(0, os.environ.get("CHESS_DIR") or os.path.dirname(HERE))
 
 MAGIC = b"MFCNW001"
 ALIGN = 256
@@ -29,7 +29,6 @@ VERSION = 1
 
 
 def spec_numbers():
-    """The architecture constants of cudanet_spec.h, read from the header so they live in one place."""
     with open(os.path.join(HERE, "cudanet_spec.h"), encoding="utf-8") as f:
         text = f.read()
     out = {}
@@ -46,7 +45,6 @@ def align(n):
 
 
 def load_state(path):
-    """The checkpoint's state dict (prefix "_orig_mod." stripped) and its architecture."""
     ck = torch.load(path, map_location="cpu", weights_only=False)
     sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
     sd = {k.replace("_orig_mod.", ""): v for k, v in sd.items()}
@@ -71,7 +69,6 @@ def load_state(path):
 
 
 def build_model(sd, arch):
-    """The ChessNet mcts_cpp would hold, for the fingerprint."""
     from chess_net import ChessNet
     m = ChessNet(d=arch["d"], nhead=arch["nhead"], layers=arch["layers"], dim_ff=arch["dim_ff"],
                  qhead=arch["qhead"], att=arch["att"], dist=arch["dist"], mlh=arch["mlh"])
@@ -93,7 +90,6 @@ def check_arch(sd, arch, spec):
 
 
 def tensors(sd, spec):
-    """[(name, numpy array)] in the spec's order, with the spec's dtypes."""
     def f32(t):
         return np.ascontiguousarray(t.detach().float().cpu().numpy(), dtype="<f4")
 
@@ -130,7 +126,6 @@ def tensors(sd, spec):
 
 
 def expected_shapes(spec):
-    """{name: (dtype, shape)} as cudanet_spec.h lists them."""
     d, ff, m = spec["kD"], spec["kFF"], spec["kMoves"]
     e = {"piece": ("f32", [13, d]), "pos": ("f32", [64, d]), "cls": ("f32", [d]),
          "cast_w": ("f32", [d, 4]), "cast_b": ("f32", [d]), "hm": ("f32", [102, d]), "ep_mark": ("f32", [d])}
@@ -147,7 +142,6 @@ def expected_shapes(spec):
 
 
 def write_cnw(path, header, arrays):
-    """header without "tensors", arrays as [(name, array)]. Written to path.part, then moved into place."""
     entries, off = [], 0
     for name, a in arrays:
         off = align(off)
@@ -174,7 +168,6 @@ def write_cnw(path, header, arrays):
 
 
 def read_cnw(path):
-    """(header dict, {name: numpy array}) of a weight file, checked as weights.cpp checks it."""
     with open(path, "rb") as f:
         raw = f.read()
     if raw[:8] != MAGIC:
@@ -197,7 +190,6 @@ def read_cnw(path):
 
 
 def check(path, arrays, header, spec):
-    """Reread the file. Every tensor must match the checkpoint and every spec tensor must be there."""
     hdr, got = read_cnw(path)
     for k, v in header.items():
         if hdr.get(k) != v:
@@ -210,14 +202,12 @@ def check(path, arrays, header, spec):
         if ("f16" if g.dtype == np.float16 else "f32") != dt or list(g.shape) != shape:
             raise SystemExit(f"check: {name} is {g.dtype} {list(g.shape)}, spec {dt} {shape}")
     for name, a in arrays:
-        # bit for bit what was written, f32 the checkpoint itself and f16 its rounding (checked next)
         if got[name].dtype != a.dtype or not np.array_equal(got[name].view(np.uint8), a.view(np.uint8)):
             raise SystemExit(f"check: {name} differs from the checkpoint")
     print(f"check ok: {len(got)} tensors read back bit for bit", flush=True)
 
 
 def check_rounding(sd, arrays):
-    """The f16 tensors against the fp32 weights. The largest relative error must be fp16's (2^-11)."""
     src = {"heads_w": torch.cat([sd["policy.weight"], sd["qvalue.weight"]], 0)}
     names = {"qkv_w": "self_attn.in_proj_weight", "out_w": "self_attn.out_proj.weight",
              "ff1_w": "linear1.weight", "ff2_w": "linear2.weight"}

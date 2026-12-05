@@ -1,31 +1,3 @@
-r"""
-fp32, bfloat16, FP8 and fp16-accumulation training, selected by one environment variable.
-
-FP8 needs three things right, or it crashes or silently trains badly.
-
-  shapes      an FP8 matmul needs both dimensions divisible by 16. ChessNet has a Linear(4, d)
-              carrying castling rights, so small layers stay in bf16, a negligible share of compute.
-  master      FP8 is for the matmul only. Weights, optimiser moments and accumulation stay in
-              higher precision (torchao handles this), so FP8 saves time, not much memory.
-  numerics    four exponent bits and three mantissa bits is a narrow range, so check_numerics
-              trains the same batches in both modes and compares the loss curves.
-
-  from precision import apply_precision, autocast_ctx
-  model = apply_precision(model)                 honours PRECISION
-  with autocast_ctx():
-      out = model(ids, cast)
-
-  env: PRECISION=fp32|bf16|fp8|fp16acc   (default bf16)
-
-  python chess/precision.py            speed and numerics for fp32, bf16 and FP8
-
-fp16acc is for GPUs that run a bf16 matmul with fp32 accumulation at half the tensor rate, as GeForce
-Blackwell cards do, while fp16 with fp16 accumulation runs at the full rate. On MayFly's model it trained
-about 1.15x faster alone and 1.48x under torch.compile (train_av's COMPILE=1), with a loss closer to fp32's
-than bf16's, since fp16 keeps three more mantissa bits than bf16. Its narrow range is why the trainer scales
-the loss (a GradScaler) in this mode. Weights, optimiser moments and checkpoints stay fp32, so switching
-back is only the environment variable.
-"""
 import os
 import contextlib
 import torch
@@ -37,7 +9,6 @@ FP8_MIN_DIM = 16
 
 
 def fp8_eligible(mod, name=""):
-    """An FP8 matmul needs both dimensions divisible by 16, so Linear(4, d) cannot take part."""
     return (isinstance(mod, nn.Linear)
             and mod.in_features % FP8_MIN_DIM == 0
             and mod.out_features % FP8_MIN_DIM == 0)
@@ -57,11 +28,6 @@ def fp8_available():
 
 
 def apply_precision(model, precision=None, verbose=True):
-    """Convert the model for the requested precision. Returns the model and the mode actually used.
-
-    Falls back to bf16 with a printed reason rather than failing, so a long run does not die at the
-    start over a precision flag.
-    """
     p = (precision or PRECISION).lower()
     if p == "fp16acc":
         if not hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
@@ -93,10 +59,6 @@ def apply_precision(model, precision=None, verbose=True):
 
 
 def autocast_ctx(mode=None):
-    """The autocast context for a precision mode.
-
-    fp32 runs bare. bf16 and FP8 both run under bf16 autocast, since FP8 replaces the matmul inside
-    layers autocast already manages. fp16acc runs under fp16 autocast."""
     p = (mode or PRECISION).lower()
     if p == "fp32":
         return contextlib.nullcontext()
@@ -106,11 +68,6 @@ def autocast_ctx(mode=None):
 
 
 def check_numerics(build, steps=120, seed=0, device="cuda"):
-    """Train the same data in fp32 and in the requested mode, and compare the loss curves.
-
-    A faster precision that diverges is worthless, and the failure is quiet, the loss just stops
-    falling where it should not. This makes it visible.
-    """
     import torch.nn.functional as F
     out = {}
     for mode in ("fp32", PRECISION):
@@ -159,7 +116,6 @@ if __name__ == "__main__":
             opt = torch.optim.AdamW(m.parameters(), lr=1e-4)
             ids = torch.randint(0, 13, (128, 64), device="cuda")
             cast = torch.rand(128, 4, device="cuda")
-            # the policy's own width, 4,162 since underpromotions
             tgt = torch.rand(128, m.policy.out_features, device="cuda"); tgt = tgt / tgt.sum(-1, keepdim=True)
 
             def step():

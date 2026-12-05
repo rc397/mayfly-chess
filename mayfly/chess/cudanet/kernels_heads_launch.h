@@ -1,5 +1,3 @@
-// Launch configs for kernels_heads.cu. Host only, no CUDA headers.
-// Neither kernel uses dynamic shared memory (each has a static 33 float scratch).
 #pragma once
 
 #ifndef CUDANET_LAUNCHCFG
@@ -9,7 +7,6 @@ namespace cudanet { struct LaunchCfg { unsigned gx = 1, gy = 1, gz = 1, bx = 1, 
 
 namespace cudanet { namespace launch {
 
-// One block per batch row, 256 threads (4 of the 1024 columns each).
 inline LaunchCfg cls_layernorm(int B) {
     LaunchCfg c;
     c.gx = B > 0 ? (unsigned)B : 1u;  // B = 0 still launches one block, which returns at once
@@ -18,7 +15,7 @@ inline LaunchCfg cls_layernorm(int B) {
     return c;
 }
 
-// One block per batch row, threads = wide rounded up to a multiple of 32, between 32 and 256 (wider rows loop).
+// threads = wide rounded up to a multiple of 32, between 32 and 256. wider rows loop
 inline LaunchCfg heads_post(int B, int wide) {
     LaunchCfg c;
     c.gx = B > 0 ? (unsigned)B : 1u;
@@ -30,4 +27,4 @@ inline LaunchCfg heads_post(int B, int wide) {
     return c;
 }
 
-} }  // namespace cudanet::launch
+} }

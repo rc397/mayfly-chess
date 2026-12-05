@@ -1,15 +1,3 @@
-"""An opening book built from the TWIC master games in chess/twic.
-
-A book saves clock time in the opening, gives variety (the search picks moves by argmax, so without
-a book every game from the start position is the same), and avoids dubious moves in well-known
-positions. Moves are sampled by how often masters played them. A book is borrowed strength and says
-nothing about the network, so it is on for live play and off in every test harness.
-
-    python chess/book.py build [PLIES] [MIN_ELO]     writes book.json
-    python chess/book.py show                        what it knows about the start position
-    env BOOK_FILE (a .json built here, or a Polyglot .bin), PGN,
-        BOOK_MIN_GAMES=5, BOOK_MIN_SHARE=0.03, BOOK_MIN_SCORE=0.40
-"""
 import os, sys, glob, json, random, collections
 import chess, chess.pgn, chess.polyglot
 
@@ -26,8 +14,6 @@ _BOOK_AT = None
 
 
 def load(path=None):
-    """The book, or an empty one. Cached, and re-read when the file on disk changes, so a rebuilt
-    book reaches a running board without a restart."""
     global _BOOK, _BOOK_AT
     src = path or BOOK_FILE
     try:
@@ -51,11 +37,6 @@ def load(path=None):
 
 
 def _polyglot(board, rng, path):
-    """A move from a Polyglot .bin book, weighted by its entries.
-
-    The built book uses Polyglot Zobrist keys too, so the two are interchangeable. Deep engine books
-    can leave the network in positions it does not understand, so a deeper book is not always better.
-    """
     import chess.polyglot
     try:
         with chess.polyglot.open_reader(path) as reader:
@@ -74,10 +55,6 @@ def _polyglot(board, rng, path):
 
 
 def pick(board, rng=None, plies=16, path=None):
-    """A move for this position, sampled by how often masters chose it, or None.
-
-    Sampled rather than argmax so that two games from the same position differ.
-    """
     if len(board.move_stack) >= plies:
         return None
     src = path or BOOK_FILE

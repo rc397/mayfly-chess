@@ -1,10 +1,3 @@
-"""Run search_match.py with its three arguments taken from the environment.
-
-The queue runner only passes arguments to a row whose script is search_match.py, so a row that runs
-from a second code snapshot uses this file. AB_OPTS holds B's settings, AB_GAMES and AB_VISITS the
-match size. BASE, VERSION and the rest are read by search_match as usual. Imports come from this
-file's own folder, which is the snapshot's.
-"""
 import os
 import runpy
 import sys

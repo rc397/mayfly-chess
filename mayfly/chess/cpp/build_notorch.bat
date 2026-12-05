@@ -1,13 +1,9 @@
 @echo off
-rem Builds mayfly_cppsearch with the hand-written CUDA net only and no LibTorch: pyext, search2 and chess_core
-rem (/O2 /fp:precise) plus chess\cudanet, linked against CPython 3.13 alone. The .pyd needs no PyTorch to load.
-rem It runs versions sealed with engine "cpp" and cuda_net from their .cnw file; a LibTorch trace is refused.
-rem cudanet loads the CUDA libraries at run time (MAYFLY_CUDA_BIN) and compiles its kernels then, so every
-rem kernels_*.cu file is copied beside the .pyd. This is the module of the Windows engine download
-rem (make_engine_download.py). build_rig.bat builds the module with both network backends.
-rem Settings are environment variables.
-rem   CUDA_KIT   the CUDA 12.8 headers cudanet builds against (default %CUDA_PATH%, set by NVIDIA's installer)
-rem   PY         the CPython 3.13 install with include\ and libs\ (default the base prefix of `python` on PATH)
+rem builds mayfly_cppsearch with the hand written CUDA net only, no LibTorch. the .pyd needs no PyTorch to load
+rem this is the module of the windows engine download, build_rig.bat builds the one with both backends
+rem cudanet compiles its kernels at run time, so every kernels_*.cu file is copied beside the .pyd
+rem   CUDA_KIT   the CUDA 12.8 headers (default %CUDA_PATH%, set by NVIDIAs installer)
+rem   PY         the CPython 3.13 install with include\ and libs\ (default the base prefix of python on PATH)
 rem   OUT        the output folder (default build_notorch)
 setlocal
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul

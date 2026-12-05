@@ -1,12 +1,4 @@
-/* A stand-in, not NVIDIA's file.
- *
- * The headers in pip's nvidia-cuda-runtime-cu12 (nvidia\cuda_runtime\include) have a host_defines.h that only
- * includes "crt/host_defines.h", and the crt\ folder ships with nvcc. The real file defines the function and type
- * annotations of the CUDA headers. For a host-only translation unit compiled by MSVC (no __CUDACC__) they reduce
- * to the definitions below. The device annotations expand to nothing, alignment to __declspec(align) and the API
- * calling convention to __stdcall. Used by the NET_GRAPH build, whose CUDA calls all go through torch's own
- * exported functions.
- */
+/* a stand-in, not NVIDIAs file. the crt folder ships with nvcc and a pip install doesnt have it */
 #pragma once
 #if defined(__CUDACC__) || defined(__CUDA_ARCH__)
 #error "cuda_shim is for host-only MSVC compilation"

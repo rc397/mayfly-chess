@@ -1,29 +1,3 @@
-r"""The C++ search behind MCTS's sealed engine key "cpp". v6 runs on it, v1 to v5 are sealed "python".
-
-It is a port of the Python search that returns the same moves, and a tree runs it when its engine is "cpp".
-
-  the tree      mayfly_cppsearch (chess/cpp) does selection, collisions, forcing, backup, the evaluation
-                cache, repetitions, the LCB pick, tree reuse and the ponder discount, and the tablebases
-                (asked through this tree's own _tb_value).
-  the network   runs in C++ too when a TorchScript trace of this network is found (cpp/export_ts.py "cuda",
-                made by export_trace() below, beside the checkpoint as <name>.cuda.ts with <name>.cuda.ts.json
-                holding the weights' fingerprint). That is LibTorch with a CUDA graph per batch size. Without a
-                trace, the tree calls back into this tree's own _dispatch and _collect, with the same numbers,
-                slower.
-  the clock     run_search is MCTS._run_search's control flow (deadline, tm_extend, crit, tm_stop, tm_catchup,
-                the abort flag, the node ceiling, the stop reasons), reading the C++ root between batches.
-  unchanged     the opening book, the proven move, and everything the bot calls (search, abort, ponder,
-                reset, _pv).
-
-It runs about 1.3 to 1.5 times the visits a second of the Python search. A setting the C++ tree does not
-implement (covers() names it), a missing extension or a trace of another network falls back to the Python
-search or the Python network, never to a different search.
-
-MCTS's pipeline key (two batches in flight) runs on the C++ tree in a build that has Tree.finish, with
-MCTS._pipe_step's order of tree operations and the next batch queued on the GPU before the last is read.
-run_search then reads the root as the Python does under the pipeline, where held collisions are not visits
-and the clock rules see completed visits only.
-"""
 import hashlib
 import json
 import os
@@ -46,7 +20,6 @@ except Exception as e:                       # another torch, or no build at all
     mayfly_cppsearch = None
     IMPORT_ERROR = f"{type(e).__name__}: {e}"
 
-# the tree's settings, by the MCTS attribute that holds each one
 _KEYS = ("batch", "policy_temp", "q_n0", "c1", "c2", "explore_growth", "explore_base", "forcing", "forcing_after",
          "forcing_apart", "collide", "cache_progress", "fill_once", "draw_plies", "lcb", "lcb_alpha", "lcb_floor",
          "prior_fallback", "cache_size")
@@ -59,9 +32,7 @@ def _warn(msg):
         print(f"[mcts_cpp] {msg}", file=sys.stderr, flush=True)
 
 
-# -------------------------------------------------------------------- what the C++ tree covers
 def covers(tree):
-    """None when the C++ search can run this tree exactly, else the first reason it cannot."""
     if mayfly_cppsearch is None:
         return f"no mayfly_cppsearch ({IMPORT_ERROR})"
     if not tree.timing_fixes:
@@ -112,17 +83,12 @@ def _settings(tree):
     cfg["tb_pieces"] = float(TB_PIECES)
     if tree.pipeline:                # only when on, so a tree without it is made exactly as before
         cfg["pipeline"] = float(tree.pipeline)
-    if getattr(tree, "cache_evict", False):    # the same: only when on
+    if getattr(tree, "cache_evict", False):
         cfg["cache_evict"] = 1.0
     return cfg
 
 
-# -------------------------------------------------------------------- the network's trace
 def fingerprint(model):
-    """A cheap identity for a network's weights.
-
-    Hashes the first 32 values of the first and last four tensors of its state dict, as float32. Written
-    beside a trace when it is exported, compared before the trace is used."""
     sd = model.state_dict()
     keys = [k for k in sd if sd[k].is_floating_point()]
     h = hashlib.sha1()
@@ -149,7 +115,6 @@ def _trace_candidates(tree):
 
 
 def _cnw_candidates(tree):
-    """Where a hand-tuned CUDA net's weight file for this tree's version may be (cuda_net)."""
     import paths
     out = []
     if getattr(tree, "cpp_cnw", None):
@@ -166,7 +131,6 @@ def _cnw_candidates(tree):
 
 
 def cnw_fingerprint(path):
-    """The fingerprint a .cnw file carries in its header (chess/cudanet/cudanet_spec.h), read without CUDA."""
     with open(path, "rb") as fh:
         if fh.read(8) != b"MFCNW001":
             return None
@@ -175,17 +139,12 @@ def cnw_fingerprint(path):
 
 
 def trace_for(tree):
-    """The trace of this tree's network, or None, in which case the network runs through the Python.
-
-    A trace is used only when its sidecar fingerprint matches the weights the tree holds, and the answer is
-    remembered per tree. With cuda_net on, a .cnw of this network comes first (pyext builds the tree on
-    chess/cudanet from it), and if none is found it warns and uses the trace."""
     if tree.device == "cpu":
         return None
     want_cnw = bool(getattr(tree, "cuda_net", False))
     if tree.model is None:
-        # No PyTorch model in this process (the Windows engine download, uci.load_without_torch). The .cnw named
-        # for the version is used when its header carries the fingerprint the version's row records.
+        # no PyTorch model in this process (the windows engine download). the .cnw
+        # is used when its header carries the fingerprint the versions row records
         if getattr(tree, "_cpp_ts_checked", None) == want_cnw:
             return tree._cpp_ts_ok
         tree._cpp_ts_checked = want_cnw
@@ -238,9 +197,7 @@ def trace_for(tree):
     return None
 
 
-# -------------------------------------------------------------------- the tree and its callbacks
 def _tree(tree):
-    """The C++ tree for this MCTS, made again when a setting or the trace changes."""
     cfg = _settings(tree)
     ts = trace_for(tree)
     cfg["_ts"] = ts or ""
@@ -258,10 +215,6 @@ def _tree(tree):
 
 
 def _evaluate(tree, B, wide, ids, cast, hm, ep, I, M, widths):
-    """The network through the tree's own _dispatch and _collect, from the C++ encoding.
-
-    Builds MCTS._prepare's arrays (and sw25_one_copy's single pinned buffer, as _prepare fills it). Returns the
-    logits cut to each row's legal moves, the value and the per-move q, as float32 bytes."""
     from mcts import _Cut, _oc_layout
     ids = np.frombuffer(ids, np.int64).reshape(B, 64).copy()
     cast = np.frombuffer(cast, np.float32).reshape(B, 4).copy()
@@ -296,23 +249,15 @@ def _evaluate(tree, B, wide, ids, cast, hm, ep, I, M, widths):
 
 
 def _game(board):
-    """The game as the C++ tree takes it, the starting FEN and the moves played from it."""
     return board.root().fen(), [m.uci() for m in board.move_stack]
 
 
 class RootView:
-    """The C++ root's statistics with mcts.Node's attribute names.
-
-    The clock rules, explain(), the bot's _pv and the final info read it."""
     __slots__ = ("N", "W", "V2", "F", "X", "Q0", "P", "sum_n", "q0w", "value", "expanded", "term", "moves",
                  "kids_n", "board")
 
 
 def view(tree, board, moves=None):
-    """A RootView of the C++ root.
-
-    moves is the root's chess.Move list from an earlier view of the same root (run_search between batches,
-    where a step never changes the root), so it is not parsed again."""
     r = tree._cpp.root() if getattr(tree, "_cpp", None) is not None else None
     if r is None:
         return None
@@ -336,9 +281,6 @@ def view(tree, board, moves=None):
 
 
 def _completed(t, root):
-    """The root as the clock rules may read it while a pipeline batch is on the GPU (MCTS._run_search's seen).
-
-    Completed visits only, N - F and W - X. With nothing on the GPU, the root itself."""
     if root is None or root.N is None or not t.in_flight():
         return root
     seen = RootView()
@@ -364,19 +306,13 @@ def reset(tree):
 
 
 def _sync(tree, before):
-    """The C++ counters since before into tree.stats, under the names the Python uses."""
     now = tree._cpp.stats()
     for k in ("evals", "batches", "cache_hits", "collisions", "repetitions", "lcb_overrode", "tablebase"):
         tree.stats[k] = tree.stats.get(k, 0) + int(now[k] - before[k])
 
 
-# -------------------------------------------------------------------- the search, with the clock
 def run_search(tree, board, visits=None, reuse=True, clear_abort=True, seconds=None, hard_seconds=None,
                max_nodes=None, crit_seconds=None):
-    """MCTS._run_search's control flow with the batches done by the C++ tree.
-
-    Runs inside MCTS.search's autocast and timing_fixes setup. Every rule between the batches is the Python's,
-    reading the C++ root."""
     if clear_abort:
         tree.abort.clear()
     visits = visits or tree.visits
@@ -487,7 +423,7 @@ def run_search(tree, board, visits=None, reuse=True, clear_abort=True, seconds=N
                         stop = "catchup"
                         break
         if piped:
-            t.finish()                    # as MCTS._pipe_finish, the batch on the GPU is backed up, not thrown away
+            t.finish()                    # the batch on the gpu is backed up, not thrown away
     except BaseException:
         if t.root() is None:
             tree.root = None              # a failure inside the walk dropped the tree there
@@ -530,10 +466,6 @@ def run_search(tree, board, visits=None, reuse=True, clear_abort=True, seconds=N
 
 
 def export_trace(ckpt, out=None):
-    """Export the trace and its fingerprint for a checkpoint, on a machine with a GPU.
-
-    Runs export_ts.py's "cuda" flavour, then writes <out>.json with the weights' fingerprint as this module
-    computes it from a fresh load. Returns the trace path."""
     out = out or os.path.splitext(ckpt)[0] + ".cuda.ts"
     net_dir = os.environ.get("CPP_NET_DIR", os.path.join(HERE, "cpp"))
     if net_dir not in sys.path:
@@ -552,8 +484,6 @@ def _cpp_mcts():
     from mcts import MCTS
 
     class CppMCTS(MCTS):
-        """MCTS with engine "cpp" from the start, for the tests. A sealed manifest sets the same key."""
-
         def __init__(self, *a, **kw):
             super().__init__(*a, **kw)
             self.engine = "cpp"
@@ -561,7 +491,7 @@ def _cpp_mcts():
     return CppMCTS
 
 
-def __getattr__(name):           # `from mcts_cpp import CppMCTS` without importing mcts at module import
+def __getattr__(name):           # so CppMCTS can be imported without importing mcts at module import
     if name == "CppMCTS":
         return _cpp_mcts()
     raise AttributeError(name)

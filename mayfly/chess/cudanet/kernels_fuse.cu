@@ -1,16 +1,5 @@
-// Fused trunk kernels of MayFly's CUDA backend, CUDA C for NVRTC, used only when MAYFLY_CUDANET_FUSE=1.
-// Each one gives the same bits as the kernels it replaces (kernels_trunk.cu, kernels_heads.cu), with the same
-// arithmetic in the same order and only fewer passes over the residual stream.
-//
-// Kernels:
-//   embed_ln             grid (65, B), block 256     embed, then layer 0's first norm of the same row (no reread of x)
-//   add_layernorm_keep   grid (rows), block 256      the norm of x + r without writing x back (the ACC16=2 second norm)
-//   add2_layernorm       grid (rows), block 256      x = (x + ra) + rb written back, then its norm (the first norm)
-//   cls_layernorm_add2   grid (B), block 256         the final norm of the CLS rows of (x + ra) + rb, CLS rows only
-// With ACC16=2 the residual stream is written once a layer instead of twice. The out product's half result ra is
-// added in registers by the second norm and again, together with the ff2 product rb, by the next layer's first norm.
-// fp32 addition of the same values in the same order gives the same x, so h and the logits are unchanged.
-// Block size must be 256 and d = 1024 (one float4 a thread, as layernorm_f32_f16 runs at d = 1024).
+// each one gives the same bits as the kernels it replaces, same arithmetic
+// in the same order, just fewer passes over the residual stream
 
 #include <cuda_fp16.h>
 
@@ -99,7 +88,6 @@ __device__ __forceinline__ void fu_ln_row(const float4* v, float s, const float*
     }
 }
 
-// the norm of one row whose float4 for this thread is v0 (the others zero), as layernorm_f32_f16 at block 256
 __device__ __forceinline__ void fu_ln_one(float4 v0, const float* __restrict__ g, const float* __restrict__ b,
                                           __half* __restrict__ y, int row, float eps, float* red)
 {
@@ -112,8 +100,6 @@ __device__ __forceinline__ void fu_ln_one(float4 v0, const float* __restrict__ g
     fu_ln_row(v, s, g, b, y, row, FU_D, eps, red);
 }
 
-// ------------------------------------------------------------------------------------------------ embed + norm
-// embed of kernels_trunk.cu for one row (thread c owns float4 c), then layernorm_f32_f16 of that row into h.
 extern "C" __global__ void __launch_bounds__(256)
 embed_ln(const long long* __restrict__ ids, const float* __restrict__ cast, const long long* __restrict__ hm,
          const long long* __restrict__ ep, const float* __restrict__ piece, const float* __restrict__ pos,
@@ -164,8 +150,7 @@ embed_ln(const long long* __restrict__ ids, const float* __restrict__ cast, cons
     fu_ln_one(val, g, bn, h, row, eps, red);
 }
 
-// ------------------------------------------------------------------------------------------------ residual norms
-// h = norm(x + r), x left as it is (the next first norm adds r again, with the next product).
+// h = norm(x + r), x left as it is. the next first norm adds r again
 extern "C" __global__ void __launch_bounds__(256)
 add_layernorm_keep(const float* __restrict__ x, const __half* __restrict__ r, const float* __restrict__ g,
                    const float* __restrict__ b, __half* __restrict__ y, int rows, float eps)
@@ -179,7 +164,7 @@ add_layernorm_keep(const float* __restrict__ x, const __half* __restrict__ r, co
     fu_ln_one(v, g, b, y, row, eps, red);
 }
 
-// x = (x + ra) + rb, written back, then h = norm(x).
+// x = (x + ra) + rb, written back, then h = norm(x)
 extern "C" __global__ void __launch_bounds__(256)
 add2_layernorm(float* __restrict__ x, const __half* __restrict__ ra, const __half* __restrict__ rb,
                const float* __restrict__ g, const float* __restrict__ b, __half* __restrict__ y, int rows, float eps)
@@ -197,9 +182,6 @@ add2_layernorm(float* __restrict__ x, const __half* __restrict__ ra, const __hal
     fu_ln_one(v, g, b, y, row, eps, red);
 }
 
-// ------------------------------------------------------------------------------------------------ the final norm
-// cls_layernorm of kernels_heads.cu on (x + ra) + rb, the last layer's two products added for the CLS rows only.
-// hd_block_sum of kernels_heads.cu (one barrier more than fu_block_sum)
 __device__ float fu_block_sum3(float v, float* sh)
 {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nw = (blockDim.x + 31) >> 5;

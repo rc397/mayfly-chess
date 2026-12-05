@@ -1,15 +1,8 @@
-"""
-An opening repertoire for the early models, with two roles.
-  1. book_move(board) plays from a French book (french_book.json, position EPD to moves) when that file
-     is present, and returns None everywhere else, so other openings are left to the engine.
-  2. seed_lines_uci() gives opening lines to seed data generation, the families below (French, Catalan,
-     Queen's Indian, Caro-Kann, Queen's Gambit, English) plus french_seeds.json when present.
-"""
 import os, json, random, chess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Family seed lines (SAN), used only to seed data generation, never forced at play time.
+# seed lines for data generation, never forced at play time
 WHITE_LINES = [
     "d4 Nf6 c4 e6 g3 d5 Nf3 Be7 Bg2 O-O O-O",          # Catalan, closed
     "d4 Nf6 c4 e6 g3 d5 Nf3 Be7 Bg2 O-O O-O Qc2",      # Closed Catalan main
@@ -39,7 +32,6 @@ def _san_to_uci(san_line):
     return out
 
 def seed_lines_uci():
-    """The family lines plus french_seeds.json, as UCI move lists, for seeding data generation."""
     lines = []
     for ln in WHITE_LINES + BLACK_LINES:
         try:
@@ -53,9 +45,6 @@ def seed_lines_uci():
 
 _FB = None
 def book_move(board, rng=random):
-    """A move from the French book (french_book.json), or None outside it.
-
-    Other openings are left to the model's own learned choices."""
     global _FB
     if _FB is None:
         fp = os.path.join(HERE, "french_book.json")
