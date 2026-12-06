@@ -404,6 +404,8 @@ def run_search(tree, board, visits=None, reuse=True, clear_abort=True, seconds=N
                 break
             root = view(tree, rb, root.moves)
             tree.root = root
+            if getattr(tree, "on_info", None) is not None:
+                tree.on_info(root)
             if code == 1 and not piped:
                 continue
             if (tree.tm_stop and budget and time.time() - t_start > 0.33 * budget
