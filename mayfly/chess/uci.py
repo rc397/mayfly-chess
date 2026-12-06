@@ -1,4 +1,4 @@
-import json, os, sys, threading, time
+import json, math, os, sys, threading, time
 import chess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -153,10 +153,20 @@ CRIT_SHARE = float(E("CRIT_SHARE", 0.25))
 CRIT_SHARE_SUDDEN = float(E("CRIT_SHARE_SUDDEN", 0.05))
 
 
+_SAY = threading.Lock()
+
+
 def say(line):
-    PROTO.write(line + "\n")
-    PROTO.flush()
+    # the search thread prints too, a line must never land inside another
+    with _SAY:
+        PROTO.write(line + "\n")
+        PROTO.flush()
     log("< " + line)
+
+
+def cp_of(q):
+    p = min(max((q + 1.0) * 0.5, 1e-4), 1 - 1e-4)
+    return int(max(-3000, min(3000, -400.0 * math.log10(1 / p - 1))))
 
 
 class Engine:
@@ -176,6 +186,9 @@ class Engine:
         self._bm_at = None         # when the last real bestmove went out, for the network price
         self._ov_seen = []         # this game's per-move network prices, planned on their mean
         self._start_clock = None
+        self.multipv = 1
+        self._live_next = 0.0
+        self._live_n0 = self._live_t0 = None
 
     def ready(self):
         with self._load_lock:
@@ -219,10 +232,11 @@ class Engine:
     def uci(self):
         name = self.label or row_name(self.version) or self.version.replace(".pt", "")
         say("id name " + (name if name.startswith("MayFly") else "MayFly " + name))
-        say("id author the MayFly developers")
+        say("id author Ryan Chen")
         say(f"option name Version type string default {DEFAULT_VERSION}")
         say(f"option name Visits type spin default {DEFAULT_VISITS} min 1 max 10000000")
         say("option name Ponder type check default false")
+        say("option name MultiPV type spin default 1 min 1 max 10")
         say(f"option name SyzygyPath type string default {SYZYGY_DEFAULT or '<empty>'}")
         ms = -1 if NET_OVERHEAD is None else int(round(NET_OVERHEAD * 1000))
         say(f"option name Move Overhead type spin default {ms} min -1 max 10000")
@@ -250,6 +264,8 @@ class Engine:
             self.reload()
         elif name == "visits" and value.isdigit():
             self.visits = max(1, int(value))
+        elif name == "multipv" and value.isdigit():
+            self.multipv = min(10, max(1, int(value)))
         elif name == "syzygypath":
             import contextlib
             with contextlib.redirect_stdout(sys.stderr):      # the import's chatter is not protocol
@@ -532,6 +548,10 @@ class Engine:
         # move scores an overrun as a loss, so the stretch is off
         exact = "movetime" in opts
         self.tree.abort.clear()
+        # a gui shows the eval while it thinks, not only once it has moved
+        self._live_next = time.time() + 0.5
+        self._live_n0 = None
+        self.tree.on_info = self._live
 
         def run():
             sealed_ext = getattr(self.tree, "tm_extend", False)
@@ -579,6 +599,7 @@ class Engine:
             finally:
                 if exact:
                     self.tree.tm_extend = sealed_ext
+            self.tree.on_info = None
             if "infinite" in opts:
                 # go infinite answers only after stop, even when
                 # the tree is full or the root has no move
@@ -602,9 +623,7 @@ class Engine:
                 return
             # GUIs want centipawns and the tree speaks in win probability.
             # capped so a proven win prints as a big number, not an infinity
-            q = float(info.get("q", 0.0))
-            p = min(max((q + 1.0) * 0.5, 1e-4), 1 - 1e-4)
-            cp = int(max(-3000, min(3000, -400.0 * __import__("math").log10(1 / p - 1))))
+            cp = cp_of(float(info.get("q", 0.0)))
             n = int(info.get("visits", 0))
             pv = info.get("pv") or mv.uci()
             # every moves time goes in the log, so a missed deadline leaves evidence
@@ -617,6 +636,8 @@ class Engine:
                         (" OVERRUN" if allowed and spent > allowed * 1.25 else ""))
                 log(f"# spent {spent}s of {allowed}s, {n} visits, {info.get('carried', 0)} carried, "
                     f"tree {info.get('tree_nodes', 0)} nodes{over}, stop: {info.get('stop', '?')}")
+            if self.multipv > 1:
+                self._live(self.tree.root, last=True)
             say(f"info depth {self._depth(mv, info)} nodes {n} score cp {cp} pv {pv}")
             reply = ""
             words_pv = pv.split()
@@ -637,6 +658,38 @@ class Engine:
 
         self.searching = threading.Thread(target=run, daemon=True)
         self.searching.start()
+
+    def _live(self, root, last=False):
+        now = time.time()
+        if root is None:
+            return
+        if self._live_n0 is None:
+            self._live_n0, self._live_t0 = int(root.sum_n), now
+        if not last and now < self._live_next:
+            return
+        self._live_next = now + 1.0
+        try:
+            if root.N is None or not root.moves:
+                return
+            n, w = root.N, root.W
+            # visits still on the card are not results yet
+            if getattr(root, "F", None) is not None and getattr(root, "X", None) is not None:
+                n, w = n - root.F, w - root.X
+            total = int(root.sum_n)
+            ms = int(1000 * (now - self._go_started))
+            nps = int((total - self._live_n0) / max(now - self._live_t0, 1e-3))
+            order = sorted(range(len(root.moves)), key=lambda i: -float(n[i]))
+            depth = max(1, len(self.tree._pv(root, depth=10 ** 4, first=order[0]).split()))
+            for k, i in enumerate(order[:self.multipv], 1):
+                if n[i] < 1:
+                    break
+                pv = self.tree._pv(root, first=i)
+                say(f"info depth {depth} multipv {k} score cp {cp_of(float(w[i] / n[i]))} "
+                    f"nodes {total} nps {nps} time {ms} pv {pv}")
+        except Exception as exc:
+            # a report that breaks must not take the search down with it
+            log(f"# live info failed: {exc!r}")
+            self.tree.on_info = None
 
     def _depth(self, mv, info):
         """depth is the length of the line the tree expects, in plies"""

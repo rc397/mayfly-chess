@@ -543,6 +543,7 @@ class MCTS:
         self._gumbel = None
         self.cache, self.cache_size = {}, cache_size
         self.root = None
+        self.on_info = None
         self.history = set()
         self.abort = threading.Event()
         self.fast_eval = E("FAST_EVAL", "0") == "1"
@@ -1822,6 +1823,8 @@ class MCTS:
         fly = None
         base_end = deadline
         while root.sum_n - self._held(fly) < target and not self.abort.is_set():
+            if getattr(self, "on_info", None) is not None:
+                self.on_info(root)
             if deadline is not None and time.time() >= deadline:
                 # not in the opening, several moves are close there because they are all fine
                 opening = (self.tm_open_spend < 1.0
