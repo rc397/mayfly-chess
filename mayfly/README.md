@@ -41,6 +41,14 @@ NVIDIA, AMD and Intel graphics, and its source is in [chess/volunteer](chess/vol
 These are measured results for v7, the latest released version (27 November 2026), and for the CUDA backend. The
 research notes they come from are summarised in [docs/](docs/).
 
+### Against engines on the CEDR list
+
+In 240 games against six open source engines from the CEDR rating list of 1 November 2026, played on our own
+computer at fixed budgets matched to CEDR's conditions, v7 scored 62.7% with 86 wins, 129 draws and 25 losses. That is
+3793 on CEDR's scale, with a 95% interval of 3746 to 3841. This is our own test and not a CEDR rating.
+[docs/cedr_gauntlet.md](docs/cedr_gauntlet.md) has the conditions, the results against each engine and all 240
+games.
+
 ### Against Stockfish
 
 Stockfish 18 at 100 ms a move with 2 threads, a 256 MB hash and Syzygy tablebases, 24 games for each cell. A level
