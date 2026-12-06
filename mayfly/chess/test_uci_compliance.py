@@ -120,10 +120,18 @@ def protocol(cmd, out):
     # go infinite, then stop. no bestmove before the stop
     with eng.analysis(board) as an:
         time.sleep(2.0)
-        quiet = an.would_block()
+        # info lines may queue up while it thinks, only a bestmove ends the analysis
+        quiet, live = True, 0
+        try:
+            while not an.would_block():
+                an.get()
+                live += 1
+        except chess.engine.AnalysisComplete:
+            quiet = False
         an.stop()
         best = an.wait()
     check(quiet, "go infinite: no bestmove before stop")
+    check(live > 0, "go infinite: eval shown while it thinks", f"{live} info lines in 2 s")
     check(best.move in board.legal_moves and info_ok(an.info, board), "stop: bestmove and info",
           f"{best.move}, {an.info.get('nodes')} nodes, score {an.info.get('score')}")
 
