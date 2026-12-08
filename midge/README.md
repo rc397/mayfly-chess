@@ -1,5 +1,11 @@
 # Midge
 
+<img width="130" height="65" alt="image" src="https://github.com/user-attachments/assets/b1246b07-4df1-4672-8902-78561161b9d5" />
+
+Thank you Graham Banks for creating this logo!
+
+
+
 Midge is a UCI chess engine: an alpha-beta search with a small NNUE-style network, written from scratch in C++.
 It is the small, fast sibling of [MayFly](../mayfly), which is a transformer network
 with a tree search on a GPU. Midge runs on the CPU only.
