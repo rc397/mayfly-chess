@@ -168,30 +168,35 @@ SMALL_AFTER = float(E("MAYFLY_SMALL_AFTER", 0.1))
 
 class OnnxNet:
     def __init__(self, path, want, batch):
-        import onnxruntime as ort
-        from concurrent.futures import ThreadPoolExecutor
-        gpu = None if E("MAYFLY_GPU") == "cpu" else pick(adapters())
-        if "DmlExecutionProvider" not in ort.get_available_providers():
-            gpu = None
-        self.batch = int(batch)
-        try:
-            sess = _session(ort, path, self.batch, gpu)
-        except Exception as e:
-            if gpu is None:
-                raise
-            print(f"[onnx_net] directml on {gpu['name']} failed ({type(e).__name__}: {e}), the cpu instead",
-                  file=sys.stderr, flush=True)
-            gpu = None
-            sess = _session(ort, path, self.batch, gpu)
-        on_gpu = gpu is not None and sess.get_providers()[0] == "DmlExecutionProvider"
-        self.where = f"DirectML on {gpu['name']}" if on_gpu else "the CPU"
-        got = sess.get_modelmeta().custom_metadata_map.get("fingerprint")
+        got = fingerprint(path)
         if got != want:
             raise ValueError(f"{path} is another network ({got}, the version wants {want})")
-        top = _Shape(sess, self.batch if on_gpu else 0, self.batch)
+        import onnxruntime as ort
+        from concurrent.futures import ThreadPoolExecutor
+        self.batch = int(batch)
+        gpu, why = None, None
+        if E("MAYFLY_GPU") != "cpu":
+            gpu = pick(adapters())
+            if gpu is None:
+                why = f"no DirectX adapter {E('MAYFLY_GPU')}" if E("MAYFLY_GPU") else "no DirectX 12 adapter"
+            elif "DmlExecutionProvider" not in ort.get_available_providers():
+                gpu, why = None, "no DirectML in this onnx runtime"
+        if gpu is not None:
+            try:
+                top = _Shape(_session(ort, path, self.batch, gpu), self.batch, self.batch)
+                cost = {top.n: top.warm()}
+            except Exception as e:
+                gpu, why = None, f"directml on {gpu['name']} failed ({type(e).__name__}: {e})"
+        if gpu is None:
+            if why:
+                print(f"[onnx_net] {why}, so the network runs on the cpu, many times slower", file=sys.stderr,
+                      flush=True)
+            top = _Shape(_session(ort, path, self.batch, None), 0, self.batch)
+            cost = {0: top.warm()}
+        on_gpu = gpu is not None
+        self.where = f"DirectML on {gpu['name']}" if on_gpu else "the CPU"
         self.width = top.width
         self.shapes = {top.n: top}
-        cost = {top.n: top.warm()}
         small = [n for n in SHAPES if 0 < n < self.batch] if on_gpu and cost[top.n] > SMALL_AFTER else []
 
         def make(n):

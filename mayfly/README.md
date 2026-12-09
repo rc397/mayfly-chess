@@ -223,14 +223,18 @@ used when its header carries the fingerprint recorded in the version's row. `che
 the module with the CUDA net only, and `chess/make_engine_download.py` packs the folder with the four NVIDIA
 libraries and two headers the CUDA net needs, which stay under NVIDIA's own licence.
 
-A version sealed with `onnx_net` runs on any DirectX 12 card as well, AMD and Intel included. Its folder also holds
-the network as an `.onnx` file (`chess/volunteer/export_net.py CKPT OUT fp16w`, weights stored in fp16 and the maths
-in fp32, with the version's fingerprint written into the file), and when the CUDA net cannot load, on an NVIDIA card
+A version sealed with `onnx_net` is meant to run on any DirectX 12 card as well. So far it has been tested on Intel
+Iris Xe graphics and NVIDIA cards, never on an AMD card. Its folder also holds the network as an `.onnx` file
+(`chess/volunteer/export_net.py CKPT OUT fp16w`, written op by op by `chess/volunteer/net_graph.py`, weights stored in
+fp16 and the maths in fp32, with the version's fingerprint written into the file), and when the CUDA net cannot load,
+on an NVIDIA card
 older than the RTX 30 series or with no NVIDIA card at all, the network's forward pass goes through ONNX Runtime
 with DirectML (`chess/onnx_net.py`). The search is the same C++ search with the same sealed settings. Only the
 clock planner knows the difference: a search stops between network calls, so on that path it prices one call into
-every move. `MAYFLY_NET=onnx` skips the CUDA net, `MAYFLY_NET=cuda` never leaves it, and `MAYFLY_GPU` picks the
-DirectX adapter (by default the one with the most memory of its own). v1 to v7 are not sealed with it.
+every move. DirectML wants fixed shapes, so the network is built for the search's batch of 48 and, where a batch
+that size takes over a tenth of a second, also for 8 rows, so a small call is not padded to 48. `MAYFLY_NET=onnx`
+skips the CUDA net, `MAYFLY_NET=cuda` never leaves it, and `MAYFLY_GPU` picks the DirectX adapter (by default the
+one with the most memory of its own). v1 to v7 are not sealed with it.
 
 ```
 python chess/play_web.py

@@ -185,6 +185,7 @@ class Engine:
         self.ponder_opts = None    # the clock the GUI sent with `go ponder`, used on `ponderhit`
         self.last_spent = 0.0      # seconds the last real search took, to correct that clock
         self._load_lock = threading.RLock()   # one load at a time, shared by the warm-up thread and the GUI
+        self._greeted = threading.Event()     # the first readyok is out
         self._go_started = 0.0     # when the current `go` arrived, for the first-move cap
         self._bm_at = None         # when the last real bestmove went out, for the network price
         self._ov_seen = []         # this game's per-move network prices, planned on their mean
@@ -409,6 +410,9 @@ class Engine:
     def warm(self):
         try:
             with self._load_lock:
+                # importing onnx runtime holds the interpreter for 10 s on a busy laptop, nothing else can answer the
+                # gui meanwhile, so its uci and isready go first
+                self._greeted.wait(3)
                 self._load()
                 import mcts_cpp
                 # the onnx shapes were warmed as they were made, and a call there can take a second
@@ -781,6 +785,7 @@ def main():
                 finally:
                     eng._load_lock.release()
             say("readyok")
+            eng._greeted.set()
         elif cmd == "setoption":
             eng.setoption(words)
         elif cmd == "ucinewgame":

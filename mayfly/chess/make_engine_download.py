@@ -48,28 +48,31 @@ NEED_CUDA = """\
   There is no fallback: without an NVIDIA card the engine does not start a search."""
 
 NEED_BOTH = """\
-- A graphics card with a current driver that runs DirectX 12: NVIDIA, AMD or Intel, a card of its own or the
-  graphics built into the processor. On an NVIDIA RTX 30 series card or newer the network runs through MayFly's
-  own CUDA code. On any other card it runs through ONNX Runtime with DirectML, which is slower, most of all on
-  graphics built into the processor. The engine picks by itself and names the one it uses on its error output."""
+- A graphics card with a current driver that runs DirectX 12, a card of its own or the graphics built into the
+  processor. On an NVIDIA RTX 30 series card or newer the network runs through MayFly's own CUDA code. On any other
+  card it runs through ONNX Runtime with DirectML, which is slower, most of all on graphics built into the
+  processor. The engine picks by itself and names the one it uses in an info string at the first go. It has been
+  tested on NVIDIA cards and on Intel Iris Xe graphics, never on an AMD card."""
 
 NEED_ONNX = """\
-- A graphics card with a current driver that runs DirectX 12: NVIDIA, AMD or Intel, a card of its own or the
-  graphics built into the processor. The network runs on it through ONNX Runtime with DirectML."""
+- A graphics card with a current driver that runs DirectX 12, a card of its own or the graphics built into the
+  processor. The network runs on it through ONNX Runtime with DirectML. It has been tested on NVIDIA cards and on
+  Intel Iris Xe graphics, never on an AMD card."""
 
 FIRST_CUDA = """\
 - The first search takes a few seconds longer: the network's GPU code is compiled once and then kept in
   %LOCALAPPDATA%\\mayfly_cudanet."""
 
-LOADING = """ If the engine is still loading 8 seconds after the first go of a game, it
-  plays a standard first move (1.d4, or the usual reply) and goes on loading behind it."""
+LOADING = """ If the engine is still loading 8 seconds after the first go of a game from
+  the starting position, it plays a standard first move (1.d4, or the usual reply) and goes on loading behind it.
+  From any other position it waits."""
 
 FIRST_ONNX = """\
-- With DirectML the network is made ready for the card at every start, while the GUI waits for the game: about 20
-  seconds on Intel Iris Xe graphics, more on a busy computer. A game started sooner pays for the rest on its first
-  move. With more than one card it takes the one with the most memory of its own; the environment variable
-  MAYFLY_GPU=1 picks the second DirectX adapter instead, and so on. It needs about 2 GB of memory, 3.3 GB on slow
-  graphics, where it keeps a second copy of the network for small batches.
+- With DirectML the network is made ready for the card at every start, while the GUI waits for the game: 30 to 40
+  seconds on a busy laptop with Intel Iris Xe graphics, most of it ONNX Runtime starting up, and longer the first
+  time after unpacking. A game started sooner pays for the rest on its first move. With more than one card it takes
+  the one with the most memory of its own; the environment variable MAYFLY_GPU=1 picks the second DirectX adapter
+  instead, and so on. On Intel Iris Xe graphics it takes about 3.3 GB of the computer's memory.
 - If the engine is still loading 8 seconds after the first go of a game from the starting position, it plays a
   standard first move (1.d4, or the usual reply) and goes on loading behind it. From any other position it waits."""
 
