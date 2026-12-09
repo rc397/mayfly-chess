@@ -185,6 +185,16 @@ def _onnx(tree):
     return tree._onnx
 
 
+def runtime(tree):
+    # what runs the network, for the info string a gui shows
+    if getattr(tree, "_onnx", None) is not None:
+        return f"ONNX Runtime, {tree._onnx.where}"
+    if tree.model is not None:
+        return f"PyTorch on {tree.device}"
+    ts = getattr(tree, "_cpp_ts_ok", None) or ""
+    return "MayFly's CUDA net" if ts.endswith(".cnw") else "the LibTorch trace" if ts else "Python"
+
+
 def call_secs(tree):
     # how long one network call through onnx runtime takes, over a second on slow graphics. the cuda net is quick
     # enough to leave out

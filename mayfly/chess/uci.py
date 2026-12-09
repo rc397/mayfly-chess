@@ -98,7 +98,9 @@ def load_without_torch(ver):
         why = "no .cnw or .onnx with this version's fingerprint was found"
     if why:
         raise SystemExit(f"{ver} cannot run without PyTorch: {why}")
-    return tree, row.get("name") or os.path.splitext(ver)[0], "cuda"
+    # the C++ tree and its network now, on the loading thread. onnx runtime must not be imported on a search thread
+    mcts_cpp._tree(tree)
+    return tree, row.get("name") or os.path.splitext(ver)[0], mcts_cpp.runtime(tree)
 
 
 _LOG_LOCK = threading.Lock()
@@ -408,13 +410,18 @@ class Engine:
         try:
             with self._load_lock:
                 self._load()
-                self.tree.search(chess.Board(), visits=96, reuse=False)
+                import mcts_cpp
+                # the onnx shapes were warmed as they were made, and a call there can take a second
+                self.tree.search(chess.Board(), visits=1 if mcts_cpp.call_secs(self.tree) else 96, reuse=False)
                 self.tree.reset()
             log("# warmed")
         except Exception as e:                       # a failed warm-up must never stop the engine
             log(f"# warm-up failed: {type(e).__name__}: {e}")
 
     def _first_move_fallback(self):
+        # from a book position d2d4 or g8f6 may be legal and still a blunder, so only from the real start
+        if self.board.root().fen() != chess.STARTING_FEN:
+            return False
         prev = self.board.move_stack[0].uci() if self.board.move_stack else ""
         legal = list(self.board.legal_moves)
         for u in (FIRST_REPLIES.get(prev), "g8f6", "d7d5", "d2d4"):
@@ -435,6 +442,10 @@ class Engine:
             elif self._first_move_fallback():
                 return
         self.ready()
+        if not getattr(self, "_told", False):
+            import mcts_cpp
+            self._told = True
+            say(f"info string network {mcts_cpp.runtime(self.tree)}")
         # tell the trainer somebody is playing, a live game
         # gets priority over training on the same gpu
         self._touch_playing()
@@ -745,6 +756,10 @@ def stall_dump():
 def main():
     raise_priority()
     stall_dump()
+    # a first import of these on the warm-up thread waited while this thread sat in the stdin read, so the
+    # engine only loaded once the gui spoke
+    import numpy  # noqa: F401
+    import scipy.stats  # noqa: F401
     eng = Engine()
     threading.Thread(target=eng.warm, daemon=True).start()
     threading.Thread(target=eng._keepalive, daemon=True).start()
