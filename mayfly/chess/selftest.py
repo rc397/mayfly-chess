@@ -1179,6 +1179,23 @@ def unit_every_sealed_version_pins_every_setting():
           f"all {len(SEARCH_KEYS)} settings pinned", flush=True)
 
 
+def unit_the_onnx_file_carries_its_tags_and_calls_are_covered():
+    import os, tempfile
+    from onnx_net import cover, read_tags, write_tag
+
+    path = os.path.join(tempfile.mkdtemp(), "net.onnx")
+    with open(path, "wb") as fh:
+        fh.write(bytes([0x08, 0x09, 0x3a, 0x02, 0x0a, 0x00]))      # ir_version 9 and a two-byte graph
+    write_tag(path, "fingerprint", "abc")
+    write_tag(path, "kind", "fp16w")
+    assert read_tags(path) == {"fingerprint": "abc", "kind": "fp16w"}, read_tags(path)
+    plan = cover({48: 0.91, 8: 0.16}, 48)
+    assert plan[1] == (8,) and plan[40] == (8,) * 5 and plan[48] == (48,), (plan[1], plan[40], plan[48])
+    assert all(sum(p) >= b for b, p in enumerate(plan)), "a call left rows out"
+    assert cover({48: 0.05}, 48)[3] == (48,)
+    print("  onnx file: tags read back, calls covered by the cheapest shapes", flush=True)
+
+
 def unit_a_version_is_sealed_the_moment_it_freezes():
     import os, json, tempfile, torch
     import train_av as T
@@ -1831,6 +1848,7 @@ if __name__ == "__main__":
     unit_gumbel_concentrates_the_budget()
     unit_each_version_keeps_its_own_search()
     unit_every_sealed_version_pins_every_setting()
+    unit_the_onnx_file_carries_its_tags_and_calls_are_covered()
     unit_a_version_is_sealed_the_moment_it_freezes()
     unit_a_mate_in_one_is_played_without_search()
     unit_pondered_visits_are_discounted()

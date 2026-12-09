@@ -65,11 +65,13 @@ LOADING = """ If the engine is still loading 8 seconds after the first go of a g
   plays a standard first move (1.d4, or the usual reply) and goes on loading behind it."""
 
 FIRST_ONNX = """\
-- With DirectML the network is made ready for the card at every start, a few seconds on a graphics card and up to
-  half a minute on graphics built into the processor. With more than one card it takes the one with the most
-  memory of its own; the environment variable MAYFLY_GPU=1 picks the second DirectX adapter instead, and so on.
-- If the engine is still loading 8 seconds after the first go of a game, it plays a standard first move (1.d4, or
-  the usual reply) and goes on loading behind it."""
+- With DirectML the network is made ready for the card at every start, while the GUI waits for the game: about 20
+  seconds on Intel Iris Xe graphics, more on a busy computer. A game started sooner pays for the rest on its first
+  move. With more than one card it takes the one with the most memory of its own; the environment variable
+  MAYFLY_GPU=1 picks the second DirectX adapter instead, and so on. It needs about 2 GB of memory, 3.3 GB on slow
+  graphics, where it keeps a second copy of the network for small batches.
+- If the engine is still loading 8 seconds after the first go of a game from the starting position, it plays a
+  standard first move (1.d4, or the usual reply) and goes on loading behind it. From any other position it waits."""
 
 PART_CUDA = """\
 - cuda: four NVIDIA CUDA libraries and two NVIDIA headers, unchanged. They are NVIDIA's, under NVIDIA's licence,
@@ -154,7 +156,8 @@ def main():
     seal = row.get("search") or {}
     cuda, onnx = bool(seal.get("cuda_net")) and not a.no_cuda, bool(seal.get("onnx_net"))
     if seal.get("engine") != "cpp" or not (cuda or onnx):
-        raise SystemExit(f"{a.version} is not sealed for the CUDA net or ONNX Runtime, so it cannot run without PyTorch")
+        raise SystemExit(f"{a.version} is not sealed for the CUDA net or ONNX Runtime, so it cannot run without "
+                         f"PyTorch")
     if not row.get("fingerprint") or not row.get("name"):
         raise SystemExit("the row needs a name and the weights' fingerprint (mcts_cpp.fingerprint)")
     stem = os.path.splitext(a.version)[0]
@@ -164,7 +167,7 @@ def main():
         from volunteer.torch_stub import install
         install()
         from mcts_cpp import cnw_fingerprint
-        from onnx_net import fingerprint as onnx_fingerprint
+        from onnx_net import fingerprint as onnx_fingerprint, read_tags
     weights, dlls, heads = [], [], []
     if cuda:
         cnw = os.path.join(a.versions_dir, stem + ".cnw")
@@ -181,6 +184,10 @@ def main():
         net = os.path.join(a.versions_dir, stem + ".onnx")
         if onnx_fingerprint(net) != row["fingerprint"]:
             raise SystemExit(f"{net} does not carry the row's fingerprint (volunteer/export_net.py writes it)")
+        # an fp16 network picks another move on about one position in a hundred
+        kind = read_tags(net).get("kind")
+        if kind not in ("fp16w", "fp32"):
+            raise SystemExit(f"{net} is {kind or 'untagged'}, the engine takes fp16w (export_net.py CKPT OUT fp16w)")
         weights.append(net)
         try:
             import onnxruntime as ort

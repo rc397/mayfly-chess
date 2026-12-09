@@ -99,65 +99,138 @@ def pick(gpus):
 def _session(ort, path, batch, gpu):
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
-    # one batch shape lets directml build the whole graph once
-    opts.add_free_dimension_override_by_name("batch", int(batch))
     if gpu is None:
         # ort 1.24 crashed building a float16 network for the cpu with every optimisation on
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         return ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
-    return ort.InferenceSession(path, opts, providers=[("DmlExecutionProvider", {"device_id": gpu["index"]}),
-                                                       "CPUExecutionProvider"])
+    # one batch shape lets directml build the whole graph once
+    opts.add_free_dimension_override_by_name("batch", int(batch))
+    # without enable_fallback=0 onnx runtime would quietly move a failed directml session to the cpu
+    return ort.InferenceSession(path, opts, providers=[("DmlExecutionProvider", {"device_id": gpu["index"]})],
+                                enable_fallback=0)
+
+
+def cover(cost, top):
+    # the cheapest run of fixed shapes for every count of rows up to top, from what each shape took on this card
+    best = [(0.0, ())]
+    for b in range(1, top + 1):
+        best.append(min((best[max(0, b - n)][0] + c, best[max(0, b - n)][1] + (n,)) for n, c in cost.items()))
+    return [tuple(sorted(p, reverse=True)) for _, p in best]
+
+
+class _Shape:
+    def __init__(self, sess, n, top):
+        ins = {i.name: i for i in sess.get_inputs()}
+        self.sess, self.n, self.top, self.secs = sess, n, top, 0.0
+        self.width = int(ins["I"].shape[1])
+        self.cast = np.float16 if ins["cast"].type == "tensor(float16)" else np.float32
+        # the cpu takes any number of rows, so nothing is padded there
+        self.feed = self.blank(n) if n else None
+
+    def blank(self, n):
+        w = self.width
+        f = {"ids": np.zeros((n, 64), np.int64), "cast": np.zeros((n, 4), self.cast), "hm": np.zeros(n, np.int64),
+             "ep": np.zeros(n, np.int64), "I": np.zeros((n, w), np.int64), "M": np.zeros((n, w), bool)}
+        f["Ip"] = f["I"]
+        return f
+
+    def run(self, k, wide, ids, cast, hm, ep, I, M):
+        f = self.feed or self.blank(k)
+        f["ids"][:k], f["cast"][:k], f["hm"][:k], f["ep"][:k] = ids, cast, hm, ep
+        f["I"][:] = 0
+        f["I"][:k, :wide] = I
+        f["M"][:] = False
+        f["M"][:k, :wide] = M
+        f["M"][k:, 0] = True       # rows past the batch get one move so their softmax stays finite
+        t = time.perf_counter()
+        out = self.sess.run(None, f)
+        took = (time.perf_counter() - t) * (1.0 if self.n else self.top / k)
+        self.secs = took if not self.secs else 0.8 * self.secs + 0.2 * took
+        return out
+
+    def warm(self):
+        z = np.zeros
+        for i in range(3):
+            # the first run builds the graph, so the time is of the last two
+            if i == 1:
+                self.secs = 0.0
+            self.run(1, 1, z((1, 64), np.int64), z((1, 4), self.cast), z(1, np.int64), z(1, np.int64),
+                     z((1, 1), np.int64), np.ones((1, 1), bool))
+        return self.secs
+
+
+# fixed shapes beside the search's batch, so a root or a small batch is not padded to the whole of it. each one
+# holds its own copy of the weights, 1.3 GB on the iris xe, so only one by default
+SHAPES = tuple(int(x) for x in E("MAYFLY_SHAPES", "8").split(",") if x.strip())
+# and only where a whole batch is slow enough for the padding to matter
+SMALL_AFTER = float(E("MAYFLY_SMALL_AFTER", 0.1))
 
 
 class OnnxNet:
     def __init__(self, path, want, batch):
         import onnxruntime as ort
+        from concurrent.futures import ThreadPoolExecutor
         gpu = None if E("MAYFLY_GPU") == "cpu" else pick(adapters())
         if "DmlExecutionProvider" not in ort.get_available_providers():
             gpu = None
+        self.batch = int(batch)
         try:
-            self.sess = _session(ort, path, batch, gpu)
+            sess = _session(ort, path, self.batch, gpu)
         except Exception as e:
             if gpu is None:
                 raise
             print(f"[onnx_net] directml on {gpu['name']} failed ({type(e).__name__}: {e}), the cpu instead",
                   file=sys.stderr, flush=True)
             gpu = None
-            self.sess = _session(ort, path, batch, gpu)
-        on_gpu = gpu is not None and self.sess.get_providers()[0] == "DmlExecutionProvider"
+            sess = _session(ort, path, self.batch, gpu)
+        on_gpu = gpu is not None and sess.get_providers()[0] == "DmlExecutionProvider"
         self.where = f"DirectML on {gpu['name']}" if on_gpu else "the CPU"
-        got = self.sess.get_modelmeta().custom_metadata_map.get("fingerprint")
+        got = sess.get_modelmeta().custom_metadata_map.get("fingerprint")
         if got != want:
             raise ValueError(f"{path} is another network ({got}, the version wants {want})")
-        ins = {i.name: i for i in self.sess.get_inputs()}
-        self.batch, self.width = int(batch), int(ins["I"].shape[1])
-        n, w = self.batch, self.width
-        cast = np.float16 if ins["cast"].type == "tensor(float16)" else np.float32
-        self.feed = {"ids": np.zeros((n, 64), np.int64), "cast": np.zeros((n, 4), cast),
-                     "hm": np.zeros(n, np.int64), "ep": np.zeros(n, np.int64),
-                     "I": np.zeros((n, w), np.int64), "M": np.zeros((n, w), bool)}
-        self.feed["Ip"] = self.feed["I"]
-        # seconds one call takes, a search can run past its allowance by that much
-        self.secs = 0.0
+        top = _Shape(sess, self.batch if on_gpu else 0, self.batch)
+        self.width = top.width
+        self.shapes = {top.n: top}
+        cost = {top.n: top.warm()}
+        small = [n for n in SHAPES if 0 < n < self.batch] if on_gpu and cost[top.n] > SMALL_AFTER else []
+
+        def make(n):
+            try:
+                s = _Shape(_session(ort, path, n, gpu), n, self.batch)
+                return s, s.warm()
+            except Exception as e:           # a card short of memory for one more copy runs on what it has
+                print(f"[onnx_net] no shape of {n} ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+                return None, None
+
+        with ThreadPoolExecutor(max(1, len(small))) as pool:
+            for s, c in pool.map(make, small):
+                if s is not None:
+                    self.shapes[s.n], cost[s.n] = s, c
+        self.plan = cover(cost, self.batch) if on_gpu else [(0,)] * (self.batch + 1)
+        self.where += f", shapes {sorted(self.shapes)}" if on_gpu else ""
+
+    @property
+    def secs(self):
+        # a whole batch, the most a search can run past its time by
+        return sum(self.shapes[n].secs for n in self.plan[self.batch])
 
     def __call__(self, B, wide, ids, cast, hm, ep, I, M, widths):
         if B > self.batch or wide > self.width:
             raise ValueError(f"a batch of {B} by {wide} moves, the network takes {self.batch} by {self.width}")
-        t0 = time.perf_counter()
-        f = self.feed
-        f["ids"][:B] = np.frombuffer(ids, np.int64).reshape(B, 64)
-        f["cast"][:B] = np.frombuffer(cast, np.float32).reshape(B, 4)
-        f["hm"][:B] = np.frombuffer(hm, np.int64)
-        f["ep"][:B] = np.frombuffer(ep, np.int64)
-        f["I"][:] = 0
-        f["I"][:B, :wide] = np.frombuffer(I, np.int64).reshape(B, wide)
-        f["M"][:] = False
-        f["M"][:B, :wide] = np.frombuffer(M, np.uint8).reshape(B, wide) != 0
-        f["M"][B:, 0] = True       # rows past the batch get one move so their softmax stays finite
-        pg, q, val = self.sess.run(None, f)
-        m = f["M"][:B, :wide]
-        pol = np.where(m, pg[:B, :wide], 0.0).astype(np.float32)
-        qv = np.where(m, q[:B, :wide], 0.0).astype(np.float32)
-        took = time.perf_counter() - t0
-        self.secs = took if not self.secs else 0.8 * self.secs + 0.2 * took
-        return pol.tobytes(), np.ascontiguousarray(val[:B], np.float32).tobytes(), qv.tobytes()
+        ids = np.frombuffer(ids, np.int64).reshape(B, 64)
+        cast = np.frombuffer(cast, np.float32).reshape(B, 4)
+        hm, ep = np.frombuffer(hm, np.int64), np.frombuffer(ep, np.int64)
+        I = np.frombuffer(I, np.int64).reshape(B, wide)
+        M = np.frombuffer(M, np.uint8).reshape(B, wide) != 0
+        pol, qv = np.zeros((B, wide), np.float32), np.zeros((B, wide), np.float32)
+        val = np.empty(B, np.float32)
+        a = 0
+        for n in self.plan[B]:
+            k = min(n, B - a) if n else B
+            s = slice(a, a + k)
+            pg, q, v = self.shapes[n].run(k, wide, ids[s], cast[s], hm[s], ep[s], I[s], M[s])
+            pol[s] = np.where(M[s], pg[:k, :wide], 0.0)
+            qv[s] = np.where(M[s], q[:k, :wide], 0.0)
+            val[s] = v[:k]
+            a += k
+        return pol.tobytes(), val.tobytes(), qv.tobytes()

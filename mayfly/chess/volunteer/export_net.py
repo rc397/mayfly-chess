@@ -68,26 +68,33 @@ def fingerprint(ckpt):
 
 
 def main():
-    ckpt, out = sys.argv[1], sys.argv[2]
-    kind = sys.argv[3] if len(sys.argv) > 3 else "fp16"
-    if kind not in ("fp16", "fp32", "fp16w"):
-        raise SystemExit(f"fp16, fp32 or fp16w, not {kind}")
+    # no default. fp16 is the volunteer app's network, fp16w the engine's, fp32 a reference
+    if len(sys.argv) != 4 or sys.argv[3] not in ("fp16", "fp32", "fp16w"):
+        raise SystemExit("export_net.py CKPT OUT fp16|fp32|fp16w")
+    ckpt, out, kind = sys.argv[1:4]
     half = kind == "fp16"
     cfg, params = load_weights(ckpt=ckpt)
-    # a half-precision trace runs on the card when there is one, the cpu can do it too
-    dev = torch.device("cuda" if half and torch.cuda.is_available() else "cpu")
-    model = Served(_torch_net(cfg, params)).eval().to(dev)
-    if half:
-        model.net.half()
-    torch.backends.mha.set_fastpath_enabled(False)    # the fused encoder layer has no ONNX form, same maths unfused
-    with torch.no_grad():
-        torch.onnx.export(model, example(8, half, dev), out, input_names=NAMES, output_names=["pg", "q", "val"],
-                          dynamic_axes={n: {0: "batch"} for n in NAMES + ["pg", "q", "val"]},
-                          opset_version=17, dynamo=False)
     if kind == "fp16w":
+        # the engine's file. written op by op rather than traced, the same maths in a quarter of the nodes
+        import onnx
+        from volunteer.net_graph import build
+        onnx.save(build(cfg, params, W_FIX), out)
         store_half(out)
+    else:
+        # a half-precision trace runs on the card when there is one, the cpu can do it too
+        dev = torch.device("cuda" if half and torch.cuda.is_available() else "cpu")
+        model = Served(_torch_net(cfg, params)).eval().to(dev)
+        if half:
+            model.net.half()
+        # the fused encoder layer has no ONNX form, same maths unfused
+        torch.backends.mha.set_fastpath_enabled(False)
+        with torch.no_grad():
+            torch.onnx.export(model, example(8, half, dev), out, input_names=NAMES, output_names=["pg", "q", "val"],
+                              dynamic_axes={n: {0: "batch"} for n in NAMES + ["pg", "q", "val"]},
+                              opset_version=17, dynamo=False)
     fp = fingerprint(ckpt)
     write_tag(out, "fingerprint", fp)
+    write_tag(out, "kind", kind)
     print(f"{out}: {os.path.getsize(out) / 1e6:.0f} MB, {kind}, {int(cfg['layers'])} layers of {int(cfg['d'])}, "
           f"fingerprint {fp}")
 
