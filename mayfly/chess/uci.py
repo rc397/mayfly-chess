@@ -310,10 +310,15 @@ class Engine:
                 self.board.push(mv)
 
     def budget(self, opts):
+        import mcts_cpp
         import timectl
         self.crit = None
+        # the search stops between network calls, so it can overrun by one. on a fast card that is nothing
+        lag = mcts_cpp.call_secs(self.tree)
+        if lag:
+            log(f"# a network call takes {lag:.2f}s")
         if "movetime" in opts:
-            secs = opts["movetime"] / 1000.0
+            secs = max(0.05, opts["movetime"] / 1000.0 - lag) if lag else opts["movetime"] / 1000.0
             # lichess-bot asks for ten seconds on the first move and lichess aborts
             # after about twenty, so a slow load plus the full ten would abort the game
             if len(self.board.move_stack) <= 1:
@@ -348,7 +353,7 @@ class Engine:
                                     open_spend=open_spend,
                                     open_plies=open_plies,
                                     overhead=ov, floor_moves=NET_MOVES_FLOOR)
-        ov = self._net_price(plan, inc)
+        ov = self._net_price(plan, inc) + lag
         secs = plan(ov)
         # the search can stretch its allowance when the top two are
         # close. the increment pays that back, sudden death doesnt

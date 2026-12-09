@@ -185,6 +185,13 @@ def _onnx(tree):
     return tree._onnx
 
 
+def call_secs(tree):
+    # how long one network call through onnx runtime takes, over a second on slow graphics. the cuda net is quick
+    # enough to leave out
+    net = getattr(tree, "_onnx", None)
+    return net.secs if net is not None else 0.0
+
+
 def trace_for(tree):
     if tree.device == "cpu":
         return None

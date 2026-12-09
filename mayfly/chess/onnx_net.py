@@ -1,6 +1,7 @@
 import io
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -136,10 +137,13 @@ class OnnxNet:
                      "hm": np.zeros(n, np.int64), "ep": np.zeros(n, np.int64),
                      "I": np.zeros((n, w), np.int64), "M": np.zeros((n, w), bool)}
         self.feed["Ip"] = self.feed["I"]
+        # seconds one call takes, a search can run past its allowance by that much
+        self.secs = 0.0
 
     def __call__(self, B, wide, ids, cast, hm, ep, I, M, widths):
         if B > self.batch or wide > self.width:
             raise ValueError(f"a batch of {B} by {wide} moves, the network takes {self.batch} by {self.width}")
+        t0 = time.perf_counter()
         f = self.feed
         f["ids"][:B] = np.frombuffer(ids, np.int64).reshape(B, 64)
         f["cast"][:B] = np.frombuffer(cast, np.float32).reshape(B, 4)
@@ -154,4 +158,6 @@ class OnnxNet:
         m = f["M"][:B, :wide]
         pol = np.where(m, pg[:B, :wide], 0.0).astype(np.float32)
         qv = np.where(m, q[:B, :wide], 0.0).astype(np.float32)
+        took = time.perf_counter() - t0
+        self.secs = took if not self.secs else 0.8 * self.secs + 0.2 * took
         return pol.tobytes(), np.ascontiguousarray(val[:B], np.float32).tobytes(), qv.tobytes()
