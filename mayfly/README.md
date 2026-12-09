@@ -122,6 +122,7 @@ chess/                     the engine, the trainer, the data tools and the measu
   test_uci_compliance.py   the engine driven through UCI the way a GUI does, then games against itself
   make_release.py, mayfly_uci.sh    a Linux release bundle and its launcher
   make_engine_download.py  the Windows engine download (no PyTorch), with cpp/build_notorch.bat
+  onnx_net.py              the network through ONNX Runtime and DirectML, for cards the CUDA backend cannot use
   paths.py                 where data lives
   native/                  C modules for the Python search (selection, move generation, tree walk)
   cpp/                     the C++ search tree and its LibTorch network backend
@@ -221,6 +222,14 @@ the same way from a checkout (`load_without_torch`): the tree gets no model, and
 used when its header carries the fingerprint recorded in the version's row. `chess/cpp/build_notorch.bat` builds
 the module with the CUDA net only, and `chess/make_engine_download.py` packs the folder with the four NVIDIA
 libraries and two headers the CUDA net needs, which stay under NVIDIA's own licence.
+
+A version sealed with `onnx_net` runs on any DirectX 12 card as well, AMD and Intel included. Its folder also holds
+the network as an `.onnx` file (`chess/volunteer/export_net.py`, which writes the version's fingerprint into the
+file), and when the CUDA net cannot load, on an NVIDIA card older than the RTX 30 series or with no NVIDIA card at
+all, the network's forward pass goes through ONNX Runtime with DirectML (`chess/onnx_net.py`). The search is the
+same C++ search with the same sealed settings. `MAYFLY_NET=onnx` skips the CUDA net, `MAYFLY_NET=cuda` never leaves
+it, and `MAYFLY_GPU` picks the DirectX adapter (by default the one with the most memory of its own). v1 to v7 are
+not sealed with it.
 
 ```
 python chess/play_web.py

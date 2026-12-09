@@ -23,6 +23,8 @@ except Exception as e:                       # another torch, or no build at all
 _KEYS = ("batch", "policy_temp", "q_n0", "c1", "c2", "explore_growth", "explore_base", "forcing", "forcing_after",
          "forcing_apart", "collide", "cache_progress", "fill_once", "draw_plies", "lcb", "lcb_alpha", "lcb_floor",
          "prior_fallback", "cache_size")
+# auto, cuda or onnx. which network a version sealed with both may run, auto is the cuda net first
+NET = os.environ.get("MAYFLY_NET", "auto").lower()
 _WARNED = set()
 
 
@@ -138,11 +140,58 @@ def cnw_fingerprint(path):
         return json.loads(fh.read(n).decode("utf-8")).get("fingerprint")
 
 
+def _onnx_candidates(tree):
+    import paths
+    out = []
+    if os.environ.get("CPP_ONNX"):
+        out.append(os.environ["CPP_ONNX"])
+    ver = os.environ.get("VERSION")
+    if ver:
+        stem = os.path.splitext(os.path.basename(ver))[0] + ".onnx"
+        for d in (os.environ.get("VERSION_DIR"), paths.under("versions")):
+            if d:
+                out.append(os.path.join(d, stem))
+    return out
+
+
+def onnx_for(tree):
+    # only without pytorch and only for a version sealed with onnx_net, the fingerprint is in the file
+    if tree.model is not None or not getattr(tree, "onnx_net", False) or NET == "cuda":
+        return None
+    if getattr(tree, "_onnx_checked", False):
+        return tree._onnx_path
+    tree._onnx_checked, tree._onnx_path = True, None
+    want = getattr(tree, "weights_fingerprint", None)
+    if want:
+        import onnx_net
+        for p in _onnx_candidates(tree):
+            if os.path.exists(p):
+                if onnx_net.fingerprint(p) == want:
+                    tree._onnx_path = p
+                    break
+                _warn(f"{p} is another network's file; not used")
+    return tree._onnx_path
+
+
+def _onnx(tree):
+    path = onnx_for(tree)
+    if path is None:
+        return None
+    if getattr(tree, "_onnx", None) is None:
+        from onnx_net import OnnxNet
+        n = int(tree.batch) if int(tree.pipeline) != 2 else max(1, int(tree.batch) // 2)
+        tree._onnx = OnnxNet(path, tree.weights_fingerprint, n)
+        _warn(f"onnx_net: {tree._onnx.where}, the network from {path}")
+    return tree._onnx
+
+
 def trace_for(tree):
     if tree.device == "cpu":
         return None
     want_cnw = bool(getattr(tree, "cuda_net", False))
     if tree.model is None:
+        if NET == "onnx" and onnx_for(tree):
+            return None
         # no PyTorch model in this process (the windows engine download). the .cnw
         # is used when its header carries the fingerprint the versions row records
         if getattr(tree, "_cpp_ts_checked", None) == want_cnw:
@@ -205,10 +254,18 @@ def _tree(tree):
         ref = weakref.ref(tree)       # the C++ tree is not garbage-collected, so no strong cycle back to the MCTS
         ev = (lambda *a: _evaluate(ref(), *a))
         tb = (lambda fen: ref()._tb_value(chess.Board(fen)))
+        made = None
         if ts:
-            tree._cpp = mayfly_cppsearch.Tree(cfg, None, tb, ts, "cuda", True)
-        else:
-            tree._cpp = mayfly_cppsearch.Tree(cfg, ev, tb)
+            try:
+                made = mayfly_cppsearch.Tree(cfg, None, tb, ts, "cuda", True)
+            except RuntimeError as e:
+                if not ts.endswith(".cnw") or not onnx_for(tree):
+                    raise
+                # no nvidia driver, or a card older than the kernels
+                _warn(f"{e}. the network goes through onnx runtime instead")
+                tree._cpp_ts_ok = None
+                cfg["_ts"] = ""
+        tree._cpp = made or mayfly_cppsearch.Tree(cfg, _onnx(tree) or ev, tb)
         tree._cpp_cfg = cfg
         tree._cpp_live = False
     return tree._cpp
@@ -461,7 +518,7 @@ def run_search(tree, board, visits=None, reuse=True, clear_abort=True, seconds=N
         "top": sorted(((root.moves[i].uci(), int(root.N[i]),
                         float(root.W[i] / max(root.N[i], 1)))
                        for i in range(len(root.moves))), key=lambda t_: -t_[1])[:5],
-        "engine": "cpp" + ("+net" if trace_for(tree) else ""),
+        "engine": "cpp" + ("+net" if trace_for(tree) else "+onnx" if getattr(tree, "_onnx", None) else ""),
     }
     info["rows"] = tree.explain(root)
     return root.moves[best], info

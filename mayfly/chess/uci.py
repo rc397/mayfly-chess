@@ -18,7 +18,7 @@ def version_rows(vdir):
 
 def on_disk(vdir, name):
     stem = os.path.splitext(name)[0]
-    return os.path.exists(os.path.join(vdir, name)) or os.path.exists(os.path.join(vdir, stem + ".cnw"))
+    return any(os.path.exists(os.path.join(vdir, p)) for p in (name, stem + ".cnw", stem + ".onnx"))
 
 
 def newest_version(vdir):
@@ -88,13 +88,14 @@ def load_without_torch(ver):
     if row is None:
         raise SystemExit(f"no row for {ver} in versions.json")
     seal = pinned_search(ver)
-    if seal.get("engine") != "cpp" or not seal.get("cuda_net"):
-        raise SystemExit(f"{ver} is not sealed for the CUDA net, and without PyTorch nothing else can run it")
+    if seal.get("engine") != "cpp" or not (seal.get("cuda_net") or seal.get("onnx_net")):
+        raise SystemExit(f"{ver} is not sealed for the CUDA net or ONNX Runtime, and without PyTorch nothing else "
+                         f"can run it")
     tree = MCTS(None, "cuda", batch=48, cache_size=200000).apply(seal)
     tree.weights_fingerprint = row.get("fingerprint")
     why = mcts_cpp.covers(tree)
-    if why is None and mcts_cpp.trace_for(tree) is None:
-        why = "no .cnw with this version's fingerprint was found"
+    if why is None and mcts_cpp.trace_for(tree) is None and mcts_cpp.onnx_for(tree) is None:
+        why = "no .cnw or .onnx with this version's fingerprint was found"
     if why:
         raise SystemExit(f"{ver} cannot run without PyTorch: {why}")
     return tree, row.get("name") or os.path.splitext(ver)[0], "cuda"
