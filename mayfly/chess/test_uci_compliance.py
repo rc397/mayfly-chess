@@ -144,10 +144,13 @@ def protocol(cmd, out):
     check(best.move in board.legal_moves and time.monotonic() - t0 < 2.0, "stop during go nodes 10000000",
           f"{best.move} {time.monotonic() - t0:.2f}s after stop")
 
-    # ponder, a hit and a miss, on a clock. at 30+0.5 graphics in the processor had no time for a single batch
+    # ponder, a hit and a miss, on a clock. through onnx runtime graphics in the processor had no time for a
+    # single batch at 30+0.5
     eng.configure({"Visits": eng.options["Visits"].default})
     pb = chess.Board()
-    lim = lambda: chess.engine.Limit(white_clock=60, black_clock=60, white_inc=1, black_inc=1)
+    slow = os.path.exists(log) and "on ONNX Runtime" in open(log, encoding="utf-8").read()
+    base, inc = (60, 1) if slow else (30, 0.5)
+    lim = lambda: chess.engine.Limit(white_clock=base, black_clock=base, white_inc=inc, black_inc=inc)
     r1 = eng.play(pb, lim(), ponder=True, game="g3", info=chess.engine.INFO_ALL)
     check(r1.ponder is not None, "go: bestmove ... ponder", f"{r1.move} ponder {r1.ponder}")
     if r1.ponder is None:

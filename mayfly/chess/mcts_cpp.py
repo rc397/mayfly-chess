@@ -25,6 +25,7 @@ _KEYS = ("batch", "policy_temp", "q_n0", "c1", "c2", "explore_growth", "explore_
          "prior_fallback", "cache_size")
 # auto, cuda or onnx. which network a version sealed with both may run, auto is the cuda net first
 NET = os.environ.get("MAYFLY_NET", "auto").lower()
+before_onnx = None       # uci.py's, run once before onnx runtime is imported
 _WARNED = set()
 
 
@@ -178,6 +179,8 @@ def _onnx(tree):
     if path is None:
         return None
     if getattr(tree, "_onnx", None) is None:
+        if before_onnx is not None:
+            before_onnx()
         from onnx_net import OnnxNet
         n = int(tree.batch) if int(tree.pipeline) != 2 else max(1, int(tree.batch) // 2)
         tree._onnx = OnnxNet(path, tree.weights_fingerprint, n)
@@ -271,10 +274,9 @@ def _tree(tree):
         ref = weakref.ref(tree)       # the C++ tree is not garbage-collected, so no strong cycle back to the MCTS
         ev = (lambda *a: _evaluate(ref(), *a))
         tb = (lambda fen: ref()._tb_value(chess.Board(fen)))
-        made = None
         if ts:
             try:
-                made = mayfly_cppsearch.Tree(cfg, None, tb, ts, "cuda", True)
+                tree._cpp = mayfly_cppsearch.Tree(cfg, None, tb, ts, "cuda", True)
             except RuntimeError as e:
                 if not ts.endswith(".cnw") or not onnx_for(tree):
                     raise
@@ -282,7 +284,9 @@ def _tree(tree):
                 _warn(f"{e}. the network goes through onnx runtime instead")
                 tree._cpp_ts_ok = None
                 cfg["_ts"] = ""
-        tree._cpp = made or mayfly_cppsearch.Tree(cfg, _onnx(tree) or ev, tb)
+                tree._cpp = mayfly_cppsearch.Tree(cfg, _onnx(tree), tb)
+        else:
+            tree._cpp = mayfly_cppsearch.Tree(cfg, _onnx(tree) or ev, tb)
         tree._cpp_cfg = cfg
         tree._cpp_live = False
     return tree._cpp

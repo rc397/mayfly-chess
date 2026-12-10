@@ -51,8 +51,8 @@ NEED_BOTH = """\
 - A graphics card with a current driver that runs DirectX 12, a card of its own or the graphics built into the
   processor. On an NVIDIA RTX 30 series card or newer the network runs through MayFly's own CUDA code. On any other
   card it runs through ONNX Runtime with DirectML, which is slower, most of all on graphics built into the
-  processor. The engine picks by itself and names the one it uses in an info string at the first go. It has been
-  tested on NVIDIA cards and on Intel Iris Xe graphics, never on an AMD card."""
+  processor. The engine picks by itself, and on DirectML it says so in an info string at the first go. It has
+  been tested on NVIDIA cards and on Intel Iris Xe graphics, never on an AMD card."""
 
 NEED_ONNX = """\
 - A graphics card with a current driver that runs DirectX 12, a card of its own or the graphics built into the
@@ -63,18 +63,23 @@ FIRST_CUDA = """\
 - The first search takes a few seconds longer: the network's GPU code is compiled once and then kept in
   %LOCALAPPDATA%\\mayfly_cudanet."""
 
-LOADING = """ If the engine is still loading 8 seconds after the first go of a game from
-  the starting position, it plays a standard first move (1.d4, or the usual reply) and goes on loading behind it.
-  From any other position it waits."""
+LOADING = """ If the engine is still loading 8 seconds after the first go of a game, it
+  plays a standard first move (1.d4, or the usual reply) and goes on loading behind it."""
 
 FIRST_ONNX = """\
 - With DirectML the network is made ready for the card at every start, while the GUI waits for the game: 30 to 40
   seconds on a busy laptop with Intel Iris Xe graphics, most of it ONNX Runtime starting up, and longer the first
   time after unpacking. A game started sooner pays for the rest on its first move. With more than one card it takes
   the one with the most memory of its own; the environment variable MAYFLY_GPU=1 picks the second DirectX adapter
-  instead, and so on. On Intel Iris Xe graphics it takes about 3.3 GB of the computer's memory.
+  instead, and so on. On Intel Iris Xe graphics it takes about 3.3 GB of the computer's memory."""
+
+LOADING_ONNX = """
 - If the engine is still loading 8 seconds after the first go of a game from the starting position, it plays a
   standard first move (1.d4, or the usual reply) and goes on loading behind it. From any other position it waits."""
+
+LOADING_BOTH = """
+- On DirectML that standard first move is played only from the starting position. From any other position it
+  waits for the network."""
 
 PART_CUDA = """\
 - cuda: four NVIDIA CUDA libraries and two NVIDIA headers, unchanged. They are NVIDIA's, under NVIDIA's licence,
@@ -217,10 +222,10 @@ def main():
         if "cppsearch" not in p:
             args += ["--add-binary", f"{p};."]
     for mod in ("mcts", "mcts_cpp", "chess_net", "encode", "moves", "lc0_moves", "book", "timectl", "paths",
-                "volunteer.torch_stub", "scipy.stats", "scipy._cyutility", "chess.syzygy", "onnx_net"):
+                "volunteer.torch_stub", "scipy.stats", "scipy._cyutility", "chess.syzygy"):
         args += ["--hidden-import", mod]
     if onnx:
-        args += ["--hidden-import", "volunteer.gpus", "--hidden-import", "onnxruntime"]
+        args += ["--hidden-import", "onnx_net", "--hidden-import", "volunteer.gpus", "--hidden-import", "onnxruntime"]
     for mod in ("torch", "torchvision", "jax", "jaxlib", "chessnet_jax", "matplotlib", "tkinter", "IPython", "pandas",
                 "sympy", "PIL", "tensorflow", "cv2", "cupy", "cupyx", "cupy_backends", "numba", "llvmlite",
                 "onnxruntime", "webview", "PyQt5", "PyQt6", "PySide2", "PySide6", "qtpy", "gi", "triton"):
@@ -251,7 +256,12 @@ def main():
         third += THIRD_PARTY_ONNX.format(ort=ort.__version__)
     with open(os.path.join(pkg, "README.txt"), "w", encoding="utf-8", newline="\r\n") as fh:
         beta = "\nIt is a beta, not an official release." if "beta" in name.lower() else ""
-        first = FIRST_CUDA + LOADING if not onnx else (FIRST_CUDA + "\n" if cuda else "") + FIRST_ONNX
+        if not onnx:
+            first = FIRST_CUDA + LOADING
+        elif cuda:
+            first = FIRST_CUDA + LOADING + "\n" + FIRST_ONNX + LOADING_BOTH
+        else:
+            first = FIRST_ONNX + LOADING_ONNX
         fh.write(README.format(name=name, line="=" * len(name), beta=beta,
                                need=NEED_BOTH if cuda and onnx else NEED_CUDA if cuda else NEED_ONNX, first=first,
                                weights=" and ".join(os.path.splitext(p)[1] for p in weights),
