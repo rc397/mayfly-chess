@@ -122,6 +122,7 @@ chess/                     the engine, the trainer, the data tools and the measu
   test_uci_compliance.py   the engine driven through UCI the way a GUI does, then games against itself
   make_release.py, mayfly_uci.sh    a Linux release bundle and its launcher
   make_engine_download.py  the Windows engine download (no PyTorch), with cpp/build_notorch.bat
+  onnx_net.py              the network through ONNX Runtime and DirectML, for cards the CUDA backend cannot use
   paths.py                 where data lives
   native/                  C modules for the Python search (selection, move generation, tree walk)
   cpp/                     the C++ search tree and its LibTorch network backend
@@ -221,6 +222,21 @@ the same way from a checkout (`load_without_torch`): the tree gets no model, and
 used when its header carries the fingerprint recorded in the version's row. `chess/cpp/build_notorch.bat` builds
 the module with the CUDA net only, and `chess/make_engine_download.py` packs the folder with the four NVIDIA
 libraries and two headers the CUDA net needs, which stay under NVIDIA's own licence.
+
+A version sealed with `onnx_net` is meant to run on any DirectX 12 card as well. So far it has been tested on Intel
+Iris Xe graphics and NVIDIA cards, never on an AMD card. Its folder also holds the network as an `.onnx` file
+(`chess/volunteer/export_net.py CKPT OUT fp16w`, written op by op by `chess/volunteer/net_graph.py`, weights stored in
+fp16 and the maths in fp32, with the version's fingerprint written into the file). The CUDA net is always tried
+first, and where it runs nothing changes: same network, search, clock and first move as above. Only when it cannot
+load, on an NVIDIA card older than the RTX 30 series or with no NVIDIA card at all, the network's forward pass goes
+through ONNX Runtime with DirectML (`chess/onnx_net.py`). The search is the same C++ search with the same sealed
+settings. On that path the clock planner prices one network call into every move, since a search stops between
+calls, and the standard first move while loading is played only from the starting position. DirectML wants fixed
+shapes, so the network is built for the search's batch of 48 and, where a batch that size takes over a tenth of a
+second, also for 8 rows, so a small call is not padded to 48. `MAYFLY_NET=onnx` skips the CUDA net, `MAYFLY_NET=cuda`
+never leaves it, and `MAYFLY_GPU` picks the DirectX adapter (by default the one with the most memory of its own). v1
+to v7 are not sealed with it. The folder is built with onnxruntime-directml 1.21.1. Version 1.24 gave the same
+outputs but took 12 to 30 s to import on a laptop, so the engine loaded about three times slower.
 
 ```
 python chess/play_web.py

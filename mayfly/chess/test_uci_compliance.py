@@ -144,12 +144,18 @@ def protocol(cmd, out):
     check(best.move in board.legal_moves and time.monotonic() - t0 < 2.0, "stop during go nodes 10000000",
           f"{best.move} {time.monotonic() - t0:.2f}s after stop")
 
-    # ponder, a hit and a miss, on a clock
+    # ponder, a hit and a miss, on a clock. through onnx runtime graphics in the processor had no time for a
+    # single batch at 30+0.5
     eng.configure({"Visits": eng.options["Visits"].default})
     pb = chess.Board()
-    lim = lambda: chess.engine.Limit(white_clock=30, black_clock=30, white_inc=0.5, black_inc=0.5)
+    slow = os.path.exists(log) and "on ONNX Runtime" in open(log, encoding="utf-8").read()
+    base, inc = (60, 1) if slow else (30, 0.5)
+    lim = lambda: chess.engine.Limit(white_clock=base, black_clock=base, white_inc=inc, black_inc=inc)
     r1 = eng.play(pb, lim(), ponder=True, game="g3", info=chess.engine.INFO_ALL)
     check(r1.ponder is not None, "go: bestmove ... ponder", f"{r1.move} ponder {r1.ponder}")
+    if r1.ponder is None:
+        eng.quit()
+        return
     pb.push(r1.move)
     time.sleep(2.0)
     pb.push(r1.ponder)
@@ -273,6 +279,26 @@ def bench(cmd, out, secs):
     print(f"bench: {sum(rates) / len(rates):.0f} visits a second on average", flush=True)
 
 
+BOOK_FEN = "r1b1kb1r/ppp2ppp/8/4P3/4p1n1/2N5/PPP1NPPP/R2K1B1R w kq - 1 9"
+
+
+def silent(cmd, out, secs):
+    # a gui that starts the engine and says nothing for a while. the load must happen in that time, not on the clock
+    eng, log = start(cmd, out, "silent")
+    time.sleep(secs)
+    text = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+    check("# loaded" in text, f"silent start: loaded in {secs:.0f} s of silence")
+    t0 = time.monotonic()
+    eng.ping()
+    check(time.monotonic() - t0 < 2, "silent start: readyok at once", f"{time.monotonic() - t0:.2f}s")
+    board = chess.Board(BOOK_FEN)
+    res, took = timed(eng, board, chess.engine.Limit(white_clock=60, black_clock=60, white_inc=1, black_inc=1),
+                      game="s1")
+    check(res.move in board.legal_moves and took < 5, "silent start: first move from a book position at 60+1",
+          f"{res.move} in {took:.2f}s")
+    eng.quit()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default=os.path.join(HERE, "mayfly_uci.sh"))
@@ -281,6 +307,7 @@ def main():
     ap.add_argument("--skip-protocol", action="store_true")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--bench", type=float, default=0, help="only measure speed, this many seconds a position")
+    ap.add_argument("--silent", type=float, default=0, help="first a start with this many seconds of silence")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
     out = a.out or tempfile.mkdtemp(prefix="mayfly_uci_test_")
@@ -289,6 +316,8 @@ def main():
     print(f"engine: {a.engine}\nlogs and games: {out}", flush=True)
     if a.bench:
         return bench(cmd, out, a.bench)
+    if a.silent:
+        silent(cmd, out, a.silent)
     if not a.skip_protocol:
         protocol(cmd, out)
     if not a.quick:

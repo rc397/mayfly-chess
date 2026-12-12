@@ -6,6 +6,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+from onnx_net import write_tag  # noqa: E402
 from selfplay_remote import W_FIX, _torch_net, load_weights  # noqa: E402
 
 NAMES = ["ids", "cast", "hm", "ep", "I", "Ip", "M"]
@@ -36,21 +37,66 @@ def example(b, half, dev):
     return tuple(a.to(dev) for a in (ids, cast, z, z.clone(), I, Ip, M))
 
 
+def store_half(path):
+    # weights kept in fp16 on disk and cast back once when the session opens, so half the file and fp32 maths
+    import onnx
+    from onnx import helper, numpy_helper
+    m = onnx.load(path)
+    g = m.graph
+    casts, keep = [], []
+    for w in g.initializer:
+        a = numpy_helper.to_array(w)
+        if a.dtype == np.float32 and a.size >= 4096:
+            keep.append(numpy_helper.from_array(a.astype(np.float16), w.name + "_h"))
+            casts.append(helper.make_node("Cast", [w.name + "_h"], [w.name], to=onnx.TensorProto.FLOAT))
+        else:
+            keep.append(w)
+    del g.initializer[:]
+    g.initializer.extend(keep)
+    nodes = casts + list(g.node)
+    del g.node[:]
+    g.node.extend(nodes)
+    onnx.save(m, path)
+
+
+def fingerprint(ckpt):
+    # the one mcts_cpp checks, taken from the full network the way export_cudanet takes it
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "cudanet"))
+    from export_cudanet import build_model, load_state
+    from mcts_cpp import fingerprint as of
+    return of(build_model(*load_state(ckpt)))
+
+
 def main():
-    ckpt, out = sys.argv[1], sys.argv[2]
-    half = (sys.argv[3] if len(sys.argv) > 3 else "fp16") == "fp16"
+    # no default. fp16 is the volunteer app's network, fp16w the engine's, fp32 a reference
+    if len(sys.argv) != 4 or sys.argv[3] not in ("fp16", "fp32", "fp16w"):
+        raise SystemExit("export_net.py CKPT OUT fp16|fp32|fp16w")
+    ckpt, out, kind = sys.argv[1:4]
+    half = kind == "fp16"
     cfg, params = load_weights(ckpt=ckpt)
-    dev = torch.device("cuda" if half else "cpu")      # a half-precision trace runs on the card
-    model = Served(_torch_net(cfg, params)).eval().to(dev)
-    if half:
-        model.net.half()
-    torch.backends.mha.set_fastpath_enabled(False)    # the fused encoder layer has no ONNX form, same maths unfused
-    with torch.no_grad():
-        torch.onnx.export(model, example(8, half, dev), out, input_names=NAMES, output_names=["pg", "q", "val"],
-                          dynamic_axes={n: {0: "batch"} for n in NAMES + ["pg", "q", "val"]},
-                          opset_version=17, dynamo=False)
-    print(f"{out}: {os.path.getsize(out) / 1e6:.0f} MB, {'float16' if half else 'float32'} weights, "
-          f"{int(cfg['layers'])} layers of {int(cfg['d'])}")
+    if kind == "fp16w":
+        # the engine's file. written op by op rather than traced, the same maths in a quarter of the nodes
+        import onnx
+        from volunteer.net_graph import build
+        onnx.save(build(cfg, params, W_FIX), out)
+        store_half(out)
+    else:
+        # a half-precision trace runs on the card when there is one, the cpu can do it too
+        dev = torch.device("cuda" if half and torch.cuda.is_available() else "cpu")
+        model = Served(_torch_net(cfg, params)).eval().to(dev)
+        if half:
+            model.net.half()
+        # the fused encoder layer has no ONNX form, same maths unfused
+        torch.backends.mha.set_fastpath_enabled(False)
+        with torch.no_grad():
+            torch.onnx.export(model, example(8, half, dev), out, input_names=NAMES, output_names=["pg", "q", "val"],
+                              dynamic_axes={n: {0: "batch"} for n in NAMES + ["pg", "q", "val"]},
+                              opset_version=17, dynamo=False)
+    fp = fingerprint(ckpt)
+    write_tag(out, "fingerprint", fp)
+    write_tag(out, "kind", kind)
+    print(f"{out}: {os.path.getsize(out) / 1e6:.0f} MB, {kind}, {int(cfg['layers'])} layers of {int(cfg['d'])}, "
+          f"fingerprint {fp}")
 
 
 if __name__ == "__main__":
