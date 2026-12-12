@@ -235,7 +235,8 @@ calls, and the standard first move while loading is played only from the startin
 shapes, so the network is built for the search's batch of 48 and, where a batch that size takes over a tenth of a
 second, also for 8 rows, so a small call is not padded to 48. `MAYFLY_NET=onnx` skips the CUDA net, `MAYFLY_NET=cuda`
 never leaves it, and `MAYFLY_GPU` picks the DirectX adapter (by default the one with the most memory of its own). v1
-to v7 are not sealed with it.
+to v7 are not sealed with it. The folder is built with onnxruntime-directml 1.21.1. Version 1.24 gave the same
+outputs but took 12 to 30 s to import on a laptop, so the engine loaded about three times slower.
 
 ```
 python chess/play_web.py

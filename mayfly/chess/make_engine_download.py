@@ -11,6 +11,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 NVIDIA_DLLS = ("cublasLt64_12.dll", "cudart64_12.dll", "nvrtc64_120_0.dll", "nvrtc-builtins64_*.dll")
 NVIDIA_HEADERS = ("cuda_fp16.h", "cuda_fp16.hpp")
+# 1.24 scans every device when imported, 12 to 30 s on a laptop before uci gets an answer. 1.21.1 takes under a
+# second and gave the same outputs to the bit
+ORT_VERSION = "1.21.1"
 EULA = "https://docs.nvidia.com/cuda/eula/index.html"
 
 README = """\
@@ -203,6 +206,9 @@ def main():
             ort = None
         if ort is None or "DmlExecutionProvider" not in ort.get_available_providers():
             raise SystemExit("run this with a Python that has onnxruntime-directml, so the folder gets DirectML")
+        if ort.__version__ != ORT_VERSION:
+            raise SystemExit(f"onnxruntime-directml {ort.__version__} here, the download takes {ORT_VERSION} "
+                             f"(pip install onnxruntime-directml=={ORT_VERSION})")
         ort_dir = os.path.dirname(ort.__file__)
     pyd = glob.glob(os.path.join(a.module_dir, "mayfly_cppsearch*.pyd"))
     kernels = sorted(glob.glob(os.path.join(a.module_dir, "kernels_*.cu")))
