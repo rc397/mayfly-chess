@@ -29,8 +29,14 @@ to 3841, which would put it at about 47th on the list of 1 November 2026. This i
 | Renegade 1.3.1 | 3807 | 55.0% |
 | Berserk 14 | 3852 | 48.8% |
 
-The [report](mayfly/docs/cedr_gauntlet.md) has the conditions, the openings and all 240 games. MayFly's other
-results are in its [README](mayfly/README.md#results).
+The [report](mayfly/docs/cedr_gauntlet.md) has the conditions, the openings and all 240 games.
+
+In a second test on 11 to 13 December, under the same conditions and from the same openings, MayFly v7 played 400 games
+against ten engines from the top twenty of the CEDR list of 1 December 2026, Stockfish among them. It won 59, drew 218
+and lost 123 (42.0%), which is 3876 on CEDR's scale with a 95% interval of 3842 to 3910, about 33rd on that list. Four
+of the ten opponents were older versions than the ones CEDR rated, and against the six that match the list it scored
+38.1%, which gives 3854. That [report](mayfly/docs/top10_gauntlet.md) has the details and all 400 games. MayFly's
+other results are in its [README](mayfly/README.md#results).
 
 ### Midge 0.2 (partially discontinued [burnout and also i'd rather focus on a solo engine])
 
