@@ -261,7 +261,8 @@ SEARCH_KEYS = ("c_puct", "fpu", "vl", "policy_temp", "value_from_q",
                "sw25_one_copy",
                "engine",
                "cuda_net",
-               "cache_evict")
+               "cache_evict",
+               "onnx_net")
 
 class _Cut:
     __slots__ = ("row",)
@@ -558,6 +559,8 @@ class MCTS:
         self.engine = E("ENGINE", "cpp")
         self.cuda_net = E("CUDA_NET", "0") == "1"
         self.cache_evict = E("CACHE_EVICT", "0") == "1"
+        # the network through onnx runtime when the cuda net cant run. off for v1 to v7, their rows dont have it
+        self.onnx_net = E("ONNX_NET", "0") == "1"
         self._cpp = None
         self._cpp_cfg = None
         self._cpp_live = False

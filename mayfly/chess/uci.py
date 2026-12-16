@@ -18,7 +18,7 @@ def version_rows(vdir):
 
 def on_disk(vdir, name):
     stem = os.path.splitext(name)[0]
-    return os.path.exists(os.path.join(vdir, name)) or os.path.exists(os.path.join(vdir, stem + ".cnw"))
+    return any(os.path.exists(os.path.join(vdir, p)) for p in (name, stem + ".cnw", stem + ".onnx"))
 
 
 def newest_version(vdir):
@@ -88,16 +88,47 @@ def load_without_torch(ver):
     if row is None:
         raise SystemExit(f"no row for {ver} in versions.json")
     seal = pinned_search(ver)
-    if seal.get("engine") != "cpp" or not seal.get("cuda_net"):
-        raise SystemExit(f"{ver} is not sealed for the CUDA net, and without PyTorch nothing else can run it")
+    if seal.get("engine") != "cpp" or not (seal.get("cuda_net") or seal.get("onnx_net")):
+        raise SystemExit(f"{ver} is not sealed for the CUDA net or ONNX Runtime, and without PyTorch nothing else "
+                         f"can run it")
     tree = MCTS(None, "cuda", batch=48, cache_size=200000).apply(seal)
     tree.weights_fingerprint = row.get("fingerprint")
     why = mcts_cpp.covers(tree)
-    if why is None and mcts_cpp.trace_for(tree) is None:
-        why = "no .cnw with this version's fingerprint was found"
+    if why is None and mcts_cpp.trace_for(tree) is None and mcts_cpp.onnx_for(tree) is None:
+        why = "no .cnw or .onnx with this version's fingerprint was found"
     if why:
         raise SystemExit(f"{ver} cannot run without PyTorch: {why}")
-    return tree, row.get("name") or os.path.splitext(ver)[0], "cuda"
+    if seal.get("onnx_net"):
+        # built now on the loading thread, the cuda net first as always. if it cant run, onnx runtime is imported
+        # here and never on a search thread
+        mcts_cpp.before_onnx = _before_onnx
+        mcts_cpp._tree(tree)
+    return tree, row.get("name") or os.path.splitext(ver)[0], mcts_cpp.runtime(tree) if ONNX.is_set() else "cuda"
+
+
+# set only when the network goes through onnx runtime, so a working nvidia card never runs anything that
+# checks it
+ONNX = threading.Event()
+GREETED = threading.Event()     # the first readyok is out
+
+
+def _before_onnx():
+    ONNX.set()
+    # importing onnx runtime holds the interpreter for half a minute on a busy laptop and nothing answers the gui
+    # meanwhile, so the warm-up lets uci and isready go first
+    if threading.current_thread() is not threading.main_thread():
+        GREETED.wait(3)
+
+
+def onnx_start(ver):
+    # no nvidia driver or onnx runtime asked for, and a version that can run on it. otherwise it starts as it always did
+    if sys.platform != "win32":
+        return False
+    driver = os.path.exists(os.path.join(E("SystemRoot", "C:\\Windows"), "System32", "nvcuda.dll"))
+    if driver and E("MAYFLY_NET", "auto").lower() != "onnx":
+        return False
+    row = next((r for r in version_rows(E("VERSION_DIR", paths.under("versions"))) if r.get("file") == ver), {})
+    return bool((row.get("search") or {}).get("onnx_net"))
 
 
 _LOG_LOCK = threading.Lock()
@@ -311,8 +342,16 @@ class Engine:
     def budget(self, opts):
         import timectl
         self.crit = None
+        lag = 0.0
+        if ONNX.is_set():
+            import mcts_cpp
+            # a search stops between network calls and through onnx runtime one call can take a second
+            lag = mcts_cpp.call_secs(self.tree)
+            log(f"# a network call takes {lag:.2f}s")
         if "movetime" in opts:
             secs = opts["movetime"] / 1000.0
+            if lag:
+                secs = max(0.05, secs - lag)
             # lichess-bot asks for ten seconds on the first move and lichess aborts
             # after about twenty, so a slow load plus the full ten would abort the game
             if len(self.board.move_stack) <= 1:
@@ -348,6 +387,8 @@ class Engine:
                                     open_plies=open_plies,
                                     overhead=ov, floor_moves=NET_MOVES_FLOOR)
         ov = self._net_price(plan, inc)
+        if lag:
+            ov += lag
         secs = plan(ov)
         # the search can stretch its allowance when the top two are
         # close. the increment pays that back, sudden death doesnt
@@ -402,13 +443,17 @@ class Engine:
         try:
             with self._load_lock:
                 self._load()
-                self.tree.search(chess.Board(), visits=96, reuse=False)
+                # the onnx shapes were warmed as they were made, and a call there can take a second
+                self.tree.search(chess.Board(), visits=1 if ONNX.is_set() else 96, reuse=False)
                 self.tree.reset()
             log("# warmed")
         except Exception as e:                       # a failed warm-up must never stop the engine
             log(f"# warm-up failed: {type(e).__name__}: {e}")
 
     def _first_move_fallback(self):
+        # onnx runtime loads for 30 s or more, and from a book position d2d4 or g8f6 can be legal and still lose
+        if ONNX.is_set() and self.board.root().fen() != chess.STARTING_FEN:
+            return False
         prev = self.board.move_stack[0].uci() if self.board.move_stack else ""
         legal = list(self.board.legal_moves)
         for u in (FIRST_REPLIES.get(prev), "g8f6", "d7d5", "d2d4"):
@@ -429,6 +474,10 @@ class Engine:
             elif self._first_move_fallback():
                 return
         self.ready()
+        if ONNX.is_set() and not getattr(self, "_told", False):
+            import mcts_cpp
+            self._told = True
+            say(f"info string network {mcts_cpp.runtime(self.tree)}")
         # tell the trainer somebody is playing, a live game
         # gets priority over training on the same gpu
         self._touch_playing()
@@ -739,6 +788,11 @@ def stall_dump():
 def main():
     raise_priority()
     stall_dump()
+    if onnx_start(DEFAULT_VERSION):
+        # a dll load on another thread waits while this one sits in the stdin read, so the warm-up only loaded
+        # once the gui spoke. onnx runtime loads for half a minute, so these go first
+        import numpy  # noqa: F401
+        import scipy.stats  # noqa: F401
     eng = Engine()
     threading.Thread(target=eng.warm, daemon=True).start()
     threading.Thread(target=eng._keepalive, daemon=True).start()
@@ -760,6 +814,7 @@ def main():
                 finally:
                     eng._load_lock.release()
             say("readyok")
+            GREETED.set()
         elif cmd == "setoption":
             eng.setoption(words)
         elif cmd == "ucinewgame":

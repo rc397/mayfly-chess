@@ -44,6 +44,7 @@
  "mlh_sq": -0.6521,
  "mlh_threshold": 0.4,
  "native_pick": true,
+ "onnx_net": false,
  "open_floor": 0.02,
  "open_margin": 0.05,
  "open_plies": 12,
