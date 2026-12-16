@@ -1169,7 +1169,8 @@ def unit_every_sealed_version_pins_every_setting():
         n = r["version"]                    # 5, or a point release such as 5.1
         blk = r.get("search")
         assert blk, f"v{n} has NO sealed search: it plays whatever today's defaults are"
-        missing = set(SEARCH_KEYS) - set(blk)
+        # onnx_net came after v7, a row without it runs the cuda net only, as it always did
+        missing = set(SEARCH_KEYS) - set(blk) - {"onnx_net"}
         assert not missing, f"v{n} is sealed without {sorted(missing)}: those leak from today"
         assert pinned_search(r["file"]) == blk, f"v{n}'s pinned search is not its sealed block"
     v1 = next((r for r in rows if r["version"] == 1), None)

@@ -234,8 +234,10 @@ settings. On that path the clock planner prices one network call into every move
 calls, and the standard first move while loading is played only from the starting position. DirectML wants fixed
 shapes, so the network is built for the search's batch of 48 and, where a batch that size takes over a tenth of a
 second, also for 8 rows, so a small call is not padded to 48. `MAYFLY_NET=onnx` skips the CUDA net, `MAYFLY_NET=cuda`
-never leaves it, and `MAYFLY_GPU` picks the DirectX adapter (by default the one with the most memory of its own). v1
-to v7 are not sealed with it. The folder is built with onnxruntime-directml 1.21.1. Version 1.24 gave the same
+never leaves it, and `MAYFLY_GPU` picks the DirectX adapter (by default the one with the most memory of its own). On
+an NVIDIA card DirectML ran at a fifth of the CUDA net's speed or less (0.19x on an RTX 3070 laptop card, 0.12x on an
+RTX 5070 Ti), which is why the CUDA net stays first there. v7 has an any-GPU download as well, MayFly v7 any-GPU: its
+row as released plus `onnx_net`, the same weights and search. v1 to v6 are not sealed with it. The folder is built with onnxruntime-directml 1.21.1. Version 1.24 gave the same
 outputs but took 12 to 30 s to import on a laptop, so the engine loaded about three times slower.
 
 ```
