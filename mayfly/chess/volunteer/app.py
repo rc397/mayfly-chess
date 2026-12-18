@@ -39,13 +39,13 @@ CHESS = HERE if FROZEN else os.path.dirname(HERE)
 ASSETS = os.path.join(HERE, "ui")
 KIT = os.path.join(HERE, "kit")
 DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "MayFly")
-VERSION = "mayfly_v6.1.pt"
-MODEL = os.path.join(DATA, "mayfly_v6.1.onnx")
+VERSION = "mayfly_v7.pt"
+MODEL = os.path.join(DATA, "mayfly_v7.onnx")
 # checked against its SHA-256 before it is used
-MODEL_URL = "https://github.com/rc397/mayfly-chess/releases/download/v6.1/mayfly_v6.1.onnx"
-MODEL_SHA256 = "1e6972836c8657a26a0128790c83921974de264983946782dc9939360f0ecbc7"
+MODEL_URL = "https://github.com/rc397/mayfly-chess/releases/download/v7.0.2/mayfly_v7.onnx"
+MODEL_SHA256 = "efc6eafb501ab3dd355908862d9bac483c92605e7f6e20e2a2c1c0f7284a4687"
 SITE = "https://rc397.github.io/mayfly-chess/"
-APP_VERSION = "0.2"
+APP_VERSION = "0.3"
 LEVELS = {"light": 0.25, "half": 0.5, "full": 0.9}
 
 
@@ -245,7 +245,7 @@ class App:
                 "since": e.started if e.running() else None, "model_ready": d.done,
                 "downloading": d.active, "download_frac": round(d.frac, 3),
                 "download_error": d.error or (e.error if not e.running() else ""),
-                "version": "v6.1", "app_version": APP_VERSION, "site": SITE, "uploads": "not yet"}
+                "version": "v7", "app_version": APP_VERSION, "site": SITE, "uploads": "not yet"}
 
     def handle(self, path, body):
         with self.lock:
