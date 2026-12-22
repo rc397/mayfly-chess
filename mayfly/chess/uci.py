@@ -628,9 +628,12 @@ class Engine:
                         self.tree.ponder_discount = 1.0
                     crit = getattr(self, "crit", None)
                     first = info
+                    left = visits
+                    if looked and "nodes" in opts:      # the first look counts towards go nodes
+                        left = max(1, visits - max(0, int(info.get("visits", 0)) - int(info.get("carried", 0))))
                     try:
                         mv, info = self.tree.search(
-                            self.board, visits=visits,
+                            self.board, visits=left,
                             seconds=None if secs is None else max(0.001, secs - used),
                             hard_seconds=None if hard is None else max(0.001, hard - used),
                             reuse=True, clear_abort=False, max_nodes=MAX_NODES,

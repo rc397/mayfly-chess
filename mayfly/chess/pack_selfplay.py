@@ -99,7 +99,7 @@ def main():
             got = records(row, buf, at)
             at += got
             written += got
-            if at >= per_shard - 64:
+            if at >= per_shard - 256:      # a position can have over 200 records
                 flush()
     flush()
 

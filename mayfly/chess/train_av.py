@@ -309,7 +309,7 @@ def freeze_version(n, model, it, hours, val, corpus):
     save_atomic({"model": model.state_dict(), "iter": it, "val": val,
                  "version": n, "hours": round(hours, 2), "corpus": corpus,
                  "cfg": {"d": D, "layers": LAYERS, "nhead": NHEAD, "ff_mult": FF_MULT,
-                         "qhead": True, "att": ATT, "dist": DIST,
+                         "qhead": True, "att": ATT, "dist": DIST, "mlh": MLH,
                          "sources": SOURCES}}, path)
     entry = {"version": n, "file": os.path.basename(path), "iter": it,
              "hours": round(hours, 2), "corpus": corpus,
