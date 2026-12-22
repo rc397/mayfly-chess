@@ -146,7 +146,8 @@ def play(model, device, rng, tree, rows=None, fast=None):
     mine, fast_mine = [], []
     tree.reset()
     for ply in range(MAX_PLIES):
-        if b.is_game_over() or not list(b.legal_moves):
+        if (b.is_game_over() or not list(b.legal_moves) or b.halfmove_clock >= 100
+                or b.is_repetition(3)):
             break
         seen.append(b.fen())
         full = FULL_FRAC >= 1.0 or rng.random() < FULL_FRAC

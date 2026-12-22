@@ -65,6 +65,8 @@ def covers(tree):
         ("open_temp", not tree.open_temp),
         ("mate_dist", not tree.mate_dist),
         ("fast_eval", not tree.fast_eval),
+        ("r50_damp", not getattr(tree, "r50_damp", 0.0)),
+        ("cache_clock", bool(getattr(tree, "cache_clock", True))),
     )
     for name, ok in checks:
         if not ok:
@@ -229,6 +231,9 @@ def trace_for(tree):
                 except (OSError, ValueError) as e:
                     _warn(f"{cnw} unreadable ({type(e).__name__}); not used")
         return tree._cpp_ts_ok
+    # a compiled net only has the cls heads
+    if getattr(tree, "policy_head", "cls") != "cls" or getattr(tree, "q_head", "cls") != "cls":
+        return None
     if getattr(tree, "_cpp_ts_checked", None) == want_cnw:
         return tree._cpp_ts_ok
     tree._cpp_ts_checked = want_cnw
@@ -385,7 +390,10 @@ def reset(tree):
 
 def _sync(tree, before):
     now = tree._cpp.stats()
-    for k in ("evals", "batches", "cache_hits", "collisions", "repetitions", "lcb_overrode", "tablebase"):
+    # _dispatch has already counted these two when the pytorch net answers
+    own = tree._cpp_cfg.get("_ts") or getattr(tree, "_onnx", None) is not None
+    net = ("evals", "batches") if own else ()
+    for k in net + ("cache_hits", "collisions", "repetitions", "lcb_overrode", "tablebase"):
         tree.stats[k] = tree.stats.get(k, 0) + int(now[k] - before[k])
 
 

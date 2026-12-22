@@ -18,7 +18,7 @@ def load_v5(path=CKPT, device="cpu"):
     ck = torch.load(path, map_location="cpu", weights_only=False)
     c = ck["cfg"]
     m = ChessNet(d=c["d"], nhead=c["nhead"], layers=c["layers"], dim_ff=int(c.get("ff_mult", 2.0) * c["d"]),
-                 qhead=bool(c["qhead"]), att=bool(c["att"]), dist=int(c["dist"]), mlh=bool(c["mlh"]))
+                 qhead=bool(c["qhead"]), att=bool(c["att"]), dist=int(c["dist"]), mlh=bool(c.get("mlh", any("mleft." in k for k in ck["model"]))))
     m.load_state_dict({k.replace("_orig_mod.", ""): v for k, v in ck["model"].items()}, strict=True)
     return m.to(device).eval()
 
